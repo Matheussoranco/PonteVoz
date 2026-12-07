@@ -1,0 +1,164 @@
+name: Build & Publish PonteVoz
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0-preview)"
+        required: true
+        default: "v0.1.0-preview"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows 11 x64 (Portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (MSVC stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run pure-Rust core tests
+        run: cargo test -p live-translator-core
+
+      - name: Download prebuilt sherpa-onnx Windows x64 libraries
+        run: python tools/download_models.py --libs win-x64 --libs-only
+
+      - name: Build PonteVoz desktop & CLI (release)
+        run: cargo build --release -p live-translator-desktop -p live-translator-cli
+
+      - name: Package portable Windows ZIP
+        shell: pwsh
+        run: |
+          $stage = "dist/PonteVoz-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/PonteVoz.exe" "$stage/PonteVoz.exe"
+          Copy-Item "target/release/live-translator-cli.exe" "$stage/pontevoz-cli.exe"
+          Copy-Item "third_party/sherpa-onnx-win-x64/lib/*.dll" "$stage/"
+          Copy-Item "docs/START-HERE.txt" "$stage/START-HERE.txt"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/PonteVoz-windows-x64.zip" -Force
+          Get-ChildItem $stage
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PonteVoz-windows-x64
+          path: dist/PonteVoz-windows-x64.zip
+
+  build-android:
+    name: Android (Installable APK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Rust + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Configure Android NDK environment
+        run: |
+          NDK_PATH=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* | sort -V | tail -n 1)
+          echo "Using NDK: $NDK_PATH"
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+
+      - name: Build Rust + sherpa-onnx native Android libraries (arm64-v8a & armeabi-v7a)
+        run: ./android/build_native.sh
+
+      - name: Build installable Android APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Stage APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/PonteVoz-android.apk
+          ls -lh dist/PonteVoz-android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PonteVoz-android
+          path: dist/PonteVoz-android.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          NOTES=$(cat <<'EOF'
+          ## PonteVoz — Offline Brazilian Portuguese → English Live Translator (Preview Build)
+
+          Ready-to-run standalone builds for **Windows 11 (CPU-only)** and **Android**.
+
+          ### Downloads
+          - **Windows 11 (`PonteVoz-windows-x64.zip`)**: Unzip, plug in headphones, double-click `PonteVoz.exe`, click **Download Offline Models (~350 MB)** once while on Wi-Fi, then go offline and press **START SESSION**.
+          - **Android (`PonteVoz-android.apk`)**: Install the APK on the Android phone (allow installing unknown apps when prompted), open **PonteVoz**, tap **Download Offline Models** once while on Wi-Fi, plug in earbuds, enable Airplane Mode, and tap **START** (keeps translating when screen locks).
+
+          ### Notes
+          - Zero recordings or transcripts are saved to disk; **STOP & CLEAR** wipes in-memory captions immediately.
+          - This is a prototype/preview build for real-device testing on the target Dell Windows 11 PC and Android phone (see `SPEC.md`).
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/PonteVoz-windows-x64.zip dist/PonteVoz-android.apk --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/PonteVoz-windows-x64.zip dist/PonteVoz-android.apk \
+              --title "PonteVoz $TAG" \
+              --prerelease \
+              --notes "$NOTES"
+          fi

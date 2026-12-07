@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -106,7 +106,19 @@ impl ModelBundle {
         let tts_dir = manifest
             .as_ref()
             .map(|m| models_dir.join(&m.tts_dir))
-            .unwrap_or_else(|| models_dir.join("tts/sherpa-onnx-supertonic-tts-int8-2026-03-06"));
+            .unwrap_or_else(|| {
+                let primary = models_dir.join("tts/sherpa-onnx-supertonic-tts-int8-2026-03-06");
+                if primary.join("tts.json").exists() {
+                    primary
+                } else {
+                    let alt = models_dir.join("tts/supertonic");
+                    if alt.join("tts.json").exists() {
+                        alt
+                    } else {
+                        primary
+                    }
+                }
+            });
         let tts_kind = manifest
             .as_ref()
             .and_then(|m| m.tts_kind.as_deref())
@@ -236,7 +248,9 @@ fn resolve_asr(models_dir: &Path, profile: &str) -> Result<AsrModelPaths> {
                 stream_language: Some("pt-BR".to_string()),
             })
         }
-        other => bail!("Unknown ASR profile '{other}'. Expected kroko_64l, kroko_128l, nemotron_160ms, or nemotron_560ms."),
+        other => bail!(
+            "Unknown ASR profile '{other}'. Expected kroko_64l, kroko_128l, nemotron_160ms, or nemotron_560ms."
+        ),
     }
 }
 

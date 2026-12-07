@@ -11,7 +11,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Live Translator"
+        android:label="PonteVoz"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 

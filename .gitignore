@@ -6,6 +6,7 @@ Cargo.lock
 # Downloaded models & prebuilt native libraries (fetched by tools/download_models.py)
 /models/
 /third_party/
+/dist/
 
 # Generated test audio & telemetry outputs
 /fixtures/generated/

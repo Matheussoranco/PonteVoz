@@ -50,7 +50,7 @@ def download_file(url: str, dest: Path, force: bool = False) -> Path:
 
     tmp = dest.with_suffix(dest.suffix + ".part")
     print(f"  [fetch]  {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "live-translator-setup/0.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "pontevozpontevoz-setup/0.1"})
     with urllib.request.urlopen(req) as resp, open(tmp, "wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
@@ -90,6 +90,32 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def normalize_android_layout(out_dir: Path) -> None:
+    """Ensure Android .so files are present under out_dir/jniLibs/<abi>/ regardless of archive structure."""
+    jni_root = out_dir / "jniLibs"
+    for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "x86"):
+        if (jni_root / abi / "libsherpa-onnx-c-api.so").exists():
+            continue
+        found = list(out_dir.rglob(f"{abi}/libsherpa-onnx-c-api.so"))
+        if found:
+            src_abi_dir = found[0].parent
+            dst_abi_dir = jni_root / abi
+            dst_abi_dir.mkdir(parents=True, exist_ok=True)
+            for so in src_abi_dir.glob("*.so"):
+                shutil.copy2(so, dst_abi_dir / so.name)
+
+
+def normalize_win_layout(out_dir: Path) -> None:
+    """Ensure Windows .lib and .dll files are discoverable under out_dir/lib/."""
+    lib_dir = out_dir / "lib"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    for ext in ("*.lib", "*.dll"):
+        for f in out_dir.rglob(ext):
+            target = lib_dir / f.name
+            if f.resolve() != target.resolve() and not target.exists():
+                shutil.copy2(f, target)
+
+
 def fetch_sherpa_libs(target: str, force: bool = False) -> None:
     print(f"=== sherpa-onnx {SHERPA_VERSION} ({target}) ===")
     if target == "linux-x64":
@@ -122,6 +148,12 @@ def fetch_sherpa_libs(target: str, force: bool = False) -> None:
         shutil.move(str(src_root), str(out_dir))
         if tmp_extract.exists():
             shutil.rmtree(tmp_extract)
+
+        if target == "android":
+            normalize_android_layout(out_dir)
+        elif target == "win-x64":
+            normalize_win_layout(out_dir)
+
         print(f"  [ok]     installed libs to {out_dir.relative_to(ROOT)}")
     else:
         print(f"  [ready]  {out_dir.relative_to(ROOT)}")
@@ -212,7 +244,7 @@ def write_manifest(asr_profile: str, tts_stem: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Download live-translator models and prebuilt sherpa-onnx libraries.")
+    parser = argparse.ArgumentParser(description="Download PonteVozPonteVoz models and prebuilt sherpa-onnx libraries.")
     parser.add_argument(
         "--libs",
         nargs="*",

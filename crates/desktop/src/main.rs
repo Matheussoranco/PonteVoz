@@ -1,4 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
+mod model_setup;
 
 use crate::audio::{CpalHeadphonePlayback, CpalMicCapture};
 use eframe::egui;
@@ -39,6 +42,15 @@ impl Default for UiState {
             error_banner: None,
         }
     }
+}
+
+#[derive(Default, Clone)]
+struct DownloadState {
+    in_progress: bool,
+    progress: f32,
+    status: String,
+    finished_ok: bool,
+    error: Option<String>,
 }
 
 struct DesktopSink {
@@ -123,9 +135,10 @@ fn insert_ordered(scrollback: &mut Vec<CaptionEntry>, entry: CaptionEntry) {
     }
 }
 
-struct LiveTranslatorApp {
+struct PonteVozApp {
     models_dir: PathBuf,
     readiness: OfflineReadiness,
+    download_state: Arc<Mutex<DownloadState>>,
     cafe_mode_denoiser: bool,
     stale_cutoff_ms: i64,
     threads: i32,
@@ -138,17 +151,9 @@ struct LiveTranslatorApp {
     active_mic: Option<CpalMicCapture>,
 }
 
-impl LiveTranslatorApp {
+impl PonteVozApp {
     fn new(cc: &eframe::CreationContext<'_>, models_dir: PathBuf) -> Self {
-        let readiness = ModelBundle::discover(&models_dir, None)
-            .map(|b| b.check_readiness())
-            .unwrap_or_else(|e| OfflineReadiness {
-                ready: false,
-                missing_files: Vec::new(),
-                total_bytes: 0,
-                summary: format!("Setup needed: {e}"),
-            });
-
+        let readiness = probe_readiness(&models_dir);
         let ui_state = Arc::new(Mutex::new(UiState::default()));
         let sink = Arc::new(DesktopSink {
             ui_state: Arc::clone(&ui_state),
@@ -159,6 +164,7 @@ impl LiveTranslatorApp {
         Self {
             models_dir,
             readiness,
+            download_state: Arc::new(Mutex::new(DownloadState::default())),
             cafe_mode_denoiser: false,
             stale_cutoff_ms: 2500,
             threads: 4,
@@ -173,14 +179,51 @@ impl LiveTranslatorApp {
     }
 
     fn refresh_readiness(&mut self) {
-        self.readiness = ModelBundle::discover(&self.models_dir, None)
-            .map(|b| b.check_readiness())
-            .unwrap_or_else(|e| OfflineReadiness {
-                ready: false,
-                missing_files: Vec::new(),
-                total_bytes: 0,
-                summary: format!("Setup needed: {e}"),
-            });
+        self.readiness = probe_readiness(&self.models_dir);
+    }
+
+    fn start_model_download(&mut self, ctx: &egui::Context) {
+        {
+            let mut ds = self.download_state.lock().unwrap();
+            if ds.in_progress {
+                return;
+            }
+            ds.in_progress = true;
+            ds.progress = 0.0;
+            ds.status = "Starting download...".to_string();
+            ds.finished_ok = false;
+            ds.error = None;
+        }
+
+        let ds = Arc::clone(&self.download_state);
+        let dir = self.models_dir.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("pontevoz-model-dl".into())
+            .spawn(move || {
+                let res = model_setup::download_all_models(&dir, |msg, frac| {
+                    let mut st = ds.lock().unwrap();
+                    st.status = msg;
+                    st.progress = frac;
+                    ctx_clone.request_repaint();
+                });
+                let mut st = ds.lock().unwrap();
+                st.in_progress = false;
+                match res {
+                    Ok(()) => {
+                        st.finished_ok = true;
+                        st.progress = 1.0;
+                        st.error = None;
+                    }
+                    Err(e) => {
+                        st.finished_ok = false;
+                        st.error = Some(format!("Download failed (check internet): {e}"));
+                    }
+                }
+                ctx_clone.request_repaint();
+            })
+            .ok();
     }
 
     fn start_session(&mut self) {
@@ -287,14 +330,26 @@ impl LiveTranslatorApp {
     }
 }
 
-impl Drop for LiveTranslatorApp {
+impl Drop for PonteVozApp {
     fn drop(&mut self) {
         self.stop_session();
     }
 }
 
-impl eframe::App for LiveTranslatorApp {
+impl eframe::App for PonteVozApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dl_snap = {
+            let mut ds = self.download_state.lock().unwrap();
+            let snap = ds.clone();
+            if ds.finished_ok {
+                ds.finished_ok = false;
+            }
+            snap
+        };
+        if dl_snap.finished_ok {
+            self.refresh_readiness();
+        }
+
         let snap_state;
         let current_cap;
         let unclear_banner;
@@ -327,7 +382,7 @@ impl eframe::App for LiveTranslatorApp {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("Live Translator  PT-BR -> EN");
+                ui.heading("PonteVoz  PT-BR → EN");
                 ui.separator();
 
                 let (badge_color, badge_text) = if self.readiness.ready {
@@ -343,7 +398,7 @@ impl eframe::App for LiveTranslatorApp {
                 };
                 ui.colored_label(badge_color, badge_text);
 
-                if !self.readiness.ready && ui.button("Recheck Models").clicked() {
+                if !self.readiness.ready && !dl_snap.in_progress && ui.button("Recheck").clicked() {
                     self.refresh_readiness();
                 }
 
@@ -435,10 +490,38 @@ impl eframe::App for LiveTranslatorApp {
 
             if !self.readiness.ready {
                 ui.group(|ui| {
-                    ui.heading("Offline Model Setup Required");
-                    ui.label("Run once while online to prepare local Portuguese -> English models:");
-                    ui.monospace("python3 tools/download_models.py --asr kroko_64l --tts supertonic");
-                    ui.label("Then click 'Recheck Models' — you can disconnect from the internet afterwards.");
+                    ui.heading("One-Time Offline Model Setup");
+                    ui.label("Click below once while connected to Wi-Fi to download the local Portuguese → English speech models (~350 MB).");
+                    ui.label("Once it says 'Offline Ready', you can disconnect from the internet completely.");
+                    ui.add_space(6.0);
+
+                    if dl_snap.in_progress {
+                        ui.add(
+                            egui::ProgressBar::new(dl_snap.progress)
+                                .text(&dl_snap.status)
+                                .animate(true),
+                        );
+                    } else {
+                        let dl_btn = egui::Button::new(
+                            egui::RichText::new("Download Offline Models (~350 MB)")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(45, 115, 200));
+                        if ui.add(dl_btn).clicked() {
+                            self.start_model_download(ctx);
+                        }
+                        if let Some(err) = &dl_snap.error {
+                            ui.add_space(4.0);
+                            ui.colored_label(egui::Color32::from_rgb(220, 70, 70), err);
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!("Storage folder: {}", self.models_dir.display()))
+                            .small()
+                            .color(egui::Color32::GRAY),
+                    );
                 });
                 ui.add_space(10.0);
             }
@@ -517,26 +600,58 @@ impl eframe::App for LiveTranslatorApp {
     }
 }
 
+fn probe_readiness(models_dir: &PathBuf) -> OfflineReadiness {
+    ModelBundle::discover(models_dir, None)
+        .map(|b| b.check_readiness())
+        .unwrap_or_else(|e| OfflineReadiness {
+            ready: false,
+            missing_files: Vec::new(),
+            total_bytes: 0,
+            summary: format!("Setup needed: {e}"),
+        })
+}
+
+fn default_models_dir() -> PathBuf {
+    if let Some(arg) = std::env::args().nth(1) {
+        return PathBuf::from(arg);
+    }
+    // 1) Portable folder: `models/` right next to PonteVoz.exe (if already present or writable).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let beside_exe = exe_dir.join("models");
+            if beside_exe.exists() {
+                return beside_exe;
+            }
+            if let Ok(test) = std::fs::create_dir_all(&beside_exe) {
+                let _ = test;
+                return beside_exe;
+            }
+        }
+    }
+    // 2) Fallback to LocalAppData on Windows or local ./models.
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_app_data).join("PonteVoz").join("models");
+    }
+    PathBuf::from("models")
+}
+
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let models_dir = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("models"));
+    let models_dir = default_models_dir();
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([860.0, 620.0])
-            .with_title("Live Translator (PT-BR -> EN, Offline)"),
+            .with_inner_size([880.0, 640.0])
+            .with_title("PonteVoz — Live Translator (PT-BR → EN, Offline)"),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Live Translator",
+        "PonteVoz",
         native_options,
-        Box::new(move |cc| Ok(Box::new(LiveTranslatorApp::new(cc, models_dir)))),
+        Box::new(move |cc| Ok(Box::new(PonteVozApp::new(cc, models_dir)))),
     )
 }

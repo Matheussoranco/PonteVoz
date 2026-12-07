@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LiveTranslator"
+rootProject.name = "PonteVoz"
 include(":app")

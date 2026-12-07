@@ -1,0 +1,29 @@
+PonteVoz — Offline Brazilian Portuguese -> English Live Translator
+==================================================================
+
+Quick Start (Windows 11)
+------------------------
+1. Extract this entire ZIP folder somewhere easy to find (e.g., Desktop or Documents).
+   Keep PonteVoz.exe together with all the .dll files in the same folder.
+
+2. Plug in your headphones or earbuds (important so the microphone only hears
+   the people speaking Portuguese, not the English voice output).
+
+3. Double-click PonteVoz.exe.
+   (If Windows SmartScreen shows "Windows protected your PC", click "More info"
+   -> "Run anyway" — this is a preview build without a paid Windows signing cert.)
+
+4. First-time setup (needs Wi-Fi ONCE):
+   - Click "Download Offline Models (~350 MB)".
+   - Wait until the top badge turns green and says "Offline Ready".
+   - After that, you NEVER need internet again — you can turn off Wi-Fi completely.
+
+5. Using it in a conversation:
+   - Place your laptop near the people speaking Portuguese.
+   - If you are in a noisy cafe, turn ON "Busy Cafe Denoiser (GTCRN)" before starting.
+   - Click "START SESSION".
+   - You will hear English in your headphones and see the matching caption appear
+     as it speaks.
+   - If the app cannot hear a moment clearly, it shows "Couldn't hear clearly"
+     without interrupting your audio, and resumes automatically.
+   - When finished, click "STOP & CLEAR". Nothing is recorded or saved to disk.

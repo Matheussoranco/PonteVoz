@@ -81,9 +81,9 @@ fun LiveTranslatorScreen() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("Live Translator", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("PonteVoz", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (offlineReady) "Offline Ready (PT-BR -> EN)" else "Model Setup Needed",
+                        text = if (offlineReady) "Offline Ready (PT-BR → EN)" else "Model Setup Needed",
                         color = if (offlineReady) Color(0xFF38B86A) else Color(0xFFE09F3E),
                         fontSize = 13.sp,
                     )
@@ -133,7 +133,7 @@ fun LiveTranslatorScreen() {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("One-time Offline Setup", fontWeight = FontWeight.Bold)
                         Text(
-                            "Prepare the local PT-BR -> EN models (~350 MB) once while online. After setup, turn on Airplane Mode and use fully offline.",
+                            "Prepare the local PT-BR → EN models (~350 MB) once while online. After setup, turn on Airplane Mode and use fully offline.",
                             fontSize = 13.sp,
                         )
                         setupStatus?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFCA28)) }
