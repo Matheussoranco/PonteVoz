@@ -1,0 +1,19 @@
+[package]
+name = "live-translator-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["audio-cpal"]
+audio-cpal = ["dep:cpal"]
+
+[dependencies]
+anyhow.workspace = true
+cpal = { version = "0.15", optional = true }
+eframe = "0.31"
+live-translator-core = { path = "../core" }
+live-translator-runtime = { path = "../runtime" }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

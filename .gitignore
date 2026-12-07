@@ -1,0 +1,33 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Downloaded models & prebuilt native libraries (fetched by tools/download_models.py)
+/models/
+/third_party/
+
+# Generated test audio & telemetry outputs
+/fixtures/generated/
+/runs/
+*.wav
+*.jsonl
+
+# Android build artifacts
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/android/app/src/main/assets/models/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

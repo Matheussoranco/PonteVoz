@@ -1,0 +1,15 @@
+[package]
+name = "live-translator-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4.5", features = ["derive"] }
+hound = "3.5"
+live-translator-core = { path = "../core" }
+live-translator-runtime = { path = "../runtime" }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

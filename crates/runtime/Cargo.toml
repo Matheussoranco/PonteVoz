@@ -1,0 +1,27 @@
+[package]
+name = "live-translator-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = []
+android-jni = ["dep:jni"]
+
+[dependencies]
+anyhow.workspace = true
+live-translator-core = { path = "../core" }
+ndarray = "0.17"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-24"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+tracing.workspace = true
+jni = { version = "0.21", optional = true }
+
+[build-dependencies]
+cc = "1.2"
