@@ -28,9 +28,6 @@ object ModelManager {
 
     private data class RemoteArtifact(val url: String, val relPath: String)
 
-    private const val SUPERTONIC_TAR_URL =
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-tts-int8-2026-03-06.tar.bz2"
-
     private val requiredDirectFiles = listOf(
         RemoteArtifact(
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx",
@@ -74,7 +71,7 @@ object ModelManager {
         ),
     )
 
-    suspend fun downloadAllModelsdownloadAllModels(
+    suspend fun downloadAllModels(
         context: Context,
         onProgress: (String) -> Unit,
     ) = withContext(Dispatchers.IO) {
@@ -86,57 +83,8 @@ object ModelManager {
             val dest = File(root, item.relPath)
             if (dest.exists() && dest.length() > 0) continue
             dest.parentFile?.mkdirs()
-            onProgress("Downloading ${idx + 1}/$totalStepstotalSteps: ${dest.name}")
+            onProgress("Downloading ${idx + 1}/$totalSteps: ${dest.name}")
             downloadFile(item.url, dest)
-        }
-
-        val ttsDir = File(root, "tts/supertonic")
-        val vocoderCheck = File(ttsDir, "vocoder.int8.onnx")
-        if (!vocoderCheck.exists() || vocoderCheck.length() == 0L) {
-            ttsDir.mkdirs()
-            val archive = File(context.cacheDir, "supertonic_tts.tar.bz2")
-            try {
-                onProgress("Downloading $totalSteps/$totalSteps: English voice pack (Supertonic INT8)...")
-                downloadFile(SUPERTONIC_TAR_URL, archive)
-                onProgress("Extracting English voice pack...")
-                extractTarBz2StripRoot(archive, ttsDir)
-            } finally {
-                archive.delete()
-            }
-        }
-
-        onProgress("All offline models installed. You can now switch to Airplane Mode.")
-    }
-
-    private fun extractTarBz2StripRoot(archive: File, destDir: File) {
-        val canonicalDest = destDir.canonicalPath
-        archive.inputStream().use { fis ->
-            BufferedInputStream(fis).use { bis ->
-                BZip2CompressorInputStream(bis).use { bzIn ->
-                    TarArchiveInputStream(bzIn).use { tarIn ->
-                        var entry = tarIn.nextEntry
-                        while (entry != null) {
-                            val parts = entry.name.split('/').filter { it.isNotEmpty() }
-                            if (parts.size > 1) {
-                                val rel = parts.drop(1).joinToString("/")
-                                val outFile = File(destDir, rel)
-                                if (!outFile.canonicalPath.startsWith(canonicalDest)) {
-                                    throw SecurityException("Blocked unsafe tar entry: ${entry.name}")
-                                }
-                                if (entry.isDirectory) {
-                                    outFile.mkdirs()
-                                } else {
-                                    outFile.parentFile?.mkdirs()
-                                    outFile.outputStream().use { out ->
-                                        tarIn.copyTo(out, bufferSize = 64 * 1024)
-                                    }
-                                }
-                            }
-                            entry = tarIn.nextEntry
-                        }
-                    }
-                }
-            }
         }
 
         val ttsDir = File(root, "tts/$SUPERTONIC_STEM")
@@ -208,14 +156,12 @@ object ModelManager {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 15_000
-            readTimeout = 60_00060_000
+            readTimeout = 60_000
             setRequestProperty("User-Agent", "PonteVoz-Android/0.1")
         }
         try {
             conn.inputStream.use { input ->
-
                 tmp.outputStream().use { output ->
-
                     input.copyTo(output, bufferSize = 64 * 1024)
                 }
             }

@@ -2,20 +2,25 @@
 mod imp {
     use anyhow::{Context, Result, anyhow};
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{SampleFormat, Stream, StreamConfig};
+    use cpal::{SampleFormat, StreamConfig};
     use live_translator_core::{AudioChunk, AudioPlayback, Clock, CoreError};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::thread::JoinHandle;
 
     /// Low-latency headphone output stream backed by `cpal` (WASAPI on Windows 11, ALSA/PipeWire on Linux).
+    ///
+    /// Owns the `!Send` `cpal::Stream` on a dedicated thread so `CpalHeadphonePlayback` is cleanly
+    /// `Send + Sync` across all platforms (including Windows WASAPI COM threading rules).
     ///
     /// Key timing guarantee: `on_onset(clock.now_ms())` is invoked from inside the hardware audio
     /// output callback on the exact callback cycle that pulls the first sample of an utterance.
     pub struct CpalHeadphonePlayback {
-        _stream: Stream,
         output_sample_rate: u32,
         shared: Arc<PlaybackShared>,
+        shutdown_tx: Mutex<Option<mpsc::Sender<()>>>,
+        owner_thread: Mutex<Option<JoinHandle<()>>>,
     }
 
     struct PlaybackShared {
@@ -36,18 +41,6 @@ mod imp {
 
     impl CpalHeadphonePlayback {
         pub fn open_default(clock: Arc<dyn Clock>) -> Result<Self> {
-            let host = cpal::default_host();
-            let device = host.default_output_device().ok_or_else(|| {
-                anyhow!("no default audio output device (headphones/speakers) found")
-            })?;
-            let supported = device
-                .default_output_config()
-                .context("querying default output config")?;
-            let output_sample_rate = supported.sample_rate().0;
-            let channels = supported.channels() as usize;
-            let sample_format = supported.sample_format();
-            let config: StreamConfig = supported.into();
-
             let shared = Arc::new(PlaybackShared {
                 clock,
                 state: Mutex::new(PlaybackQueue {
@@ -59,49 +52,120 @@ mod imp {
                 cancelled: AtomicBool::new(false),
             });
 
-            let err_fn = |err| tracing::error!("audio output stream error: {err}");
-            let shared_cb = Arc::clone(&shared);
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
+            let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
+            let shared_thread = Arc::clone(&shared);
 
-            let stream = match sample_format {
-                SampleFormat::F32 => device.build_output_stream(
-                    &config,
-                    move |data: &mut [f32], _| fill_output_f32(&shared_cb, data, channels),
-                    err_fn,
-                    None,
-                )?,
-                SampleFormat::I16 => device.build_output_stream(
-                    &config,
-                    move |data: &mut [i16], _| {
-                        let mut tmp = vec![0.0f32; data.len()];
-                        fill_output_f32(&shared_cb, &mut tmp, channels);
-                        for (dst, src) in data.iter_mut().zip(tmp.iter()) {
-                            *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            let owner_thread = std::thread::Builder::new()
+                .name("pontevoz-audio-out".into())
+                .spawn(move || {
+                    let init_res = (|| -> Result<(cpal::Stream, u32)> {
+                        let host = cpal::default_host();
+                        let device = host.default_output_device().ok_or_else(|| {
+                            anyhow!("no default audio output device (headphones/speakers) found")
+                        })?;
+                        let supported = device
+                            .default_output_config()
+                            .context("querying default output config")?;
+                        let output_sample_rate = supported.sample_rate().0;
+                        let channels = supported.channels() as usize;
+                        let sample_format = supported.sample_format();
+                        let config: StreamConfig = supported.into();
+
+                        let err_fn = |err| tracing::error!("audio output stream error: {err}");
+                        let shared_cb = Arc::clone(&shared_thread);
+
+                        let stream = match sample_format {
+                            SampleFormat::F32 => device.build_output_stream(
+                                &config,
+                                move |data: &mut [f32], _| {
+                                    fill_output_f32(&shared_cb, data, channels)
+                                },
+                                err_fn,
+                                None,
+                            )?,
+                            SampleFormat::I16 => device.build_output_stream(
+                                &config,
+                                move |data: &mut [i16], _| {
+                                    let mut tmp = vec![0.0f32; data.len()];
+                                    fill_output_f32(&shared_cb, &mut tmp, channels);
+                                    for (dst, src) in data.iter_mut().zip(tmp.iter()) {
+                                        *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                                    }
+                                },
+                                err_fn,
+                                None,
+                            )?,
+                            SampleFormat::U16 => device.build_output_stream(
+                                &config,
+                                move |data: &mut [u16], _| {
+                                    let mut tmp = vec![0.0f32; data.len()];
+                                    fill_output_f32(&shared_cb, &mut tmp, channels);
+                                    for (dst, src) in data.iter_mut().zip(tmp.iter()) {
+                                        *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5)
+                                            * u16::MAX as f32)
+                                            as u16;
+                                    }
+                                },
+                                err_fn,
+                                None,
+                            )?,
+                            other => {
+                                return Err(anyhow!("unsupported output sample format: {other:?}"));
+                            }
+                        };
+
+                        stream.play().context("starting audio output stream")?;
+                        Ok((stream, output_sample_rate))
+                    })();
+
+                    match init_res {
+                        Ok((_stream, sr)) => {
+                            let _ = ready_tx.send(Ok(sr));
+                            // Keep `_stream` alive on this thread until shutdown is signaled.
+                            let _ = shutdown_rx.recv();
                         }
-                    },
-                    err_fn,
-                    None,
-                )?,
-                SampleFormat::U16 => device.build_output_stream(
-                    &config,
-                    move |data: &mut [u16], _| {
-                        let mut tmp = vec![0.0f32; data.len()];
-                        fill_output_f32(&shared_cb, &mut tmp, channels);
-                        for (dst, src) in data.iter_mut().zip(tmp.iter()) {
-                            *dst = ((src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e.to_string()));
                         }
-                    },
-                    err_fn,
-                    None,
-                )?,
-                other => return Err(anyhow!("unsupported output sample format: {other:?}")),
+                    }
+                })
+                .context("spawning audio output thread")?;
+
+            let output_sample_rate = match ready_rx.recv() {
+                Ok(Ok(sr)) => sr,
+                Ok(Err(msg)) => {
+                    let _ = owner_thread.join();
+                    return Err(anyhow!("{msg}"));
+                }
+                Err(_) => {
+                    let _ = owner_thread.join();
+                    return Err(anyhow!("audio output thread exited unexpectedly"));
+                }
             };
 
-            stream.play().context("starting audio output stream")?;
             Ok(Self {
-                _stream: stream,
                 output_sample_rate,
                 shared,
+                shutdown_tx: Mutex::new(Some(shutdown_tx)),
+                owner_thread: Mutex::new(Some(owner_thread)),
             })
+        }
+    }
+
+    impl Drop for CpalHeadphonePlayback {
+        fn drop(&mut self) {
+            self.stop_and_flush();
+            if let Ok(mut tx) = self.shutdown_tx.lock() {
+                if let Some(sender) = tx.take() {
+                    let _ = sender.send(());
+                }
+            }
+            if let Ok(mut th) = self.owner_thread.lock() {
+                if let Some(handle) = th.take() {
+                    let _ = handle.join();
+                }
+            }
         }
     }
 
@@ -188,7 +252,8 @@ mod imp {
 
     /// Low-latency microphone capture stream that delivers 16 kHz mono f32 chunks (80 ms / 1280 samples).
     pub struct CpalMicCapture {
-        _stream: Stream,
+        shutdown_tx: Option<mpsc::Sender<()>>,
+        owner_thread: Option<JoinHandle<()>>,
     }
 
     impl CpalMicCapture {
@@ -196,68 +261,119 @@ mod imp {
         where
             F: FnMut(&[f32]) + Send + 'static,
         {
-            let host = cpal::default_host();
-            let device = host
-                .default_input_device()
-                .ok_or_else(|| anyhow!("no default microphone device found"))?;
-            let supported = device
-                .default_input_config()
-                .context("querying default input config")?;
-            let input_sr = supported.sample_rate().0;
-            let channels = supported.channels() as usize;
-            let sample_format = supported.sample_format();
-            let config: StreamConfig = supported.into();
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+            let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
 
-            let state = Arc::new(Mutex::new(MicAccum {
-                buf_16k: Vec::with_capacity(2560),
-                on_frame: Box::new(on_frame_16k),
-            }));
-            let err_fn = |err| tracing::error!("mic capture stream error: {err}");
+            let owner_thread = std::thread::Builder::new()
+                .name("pontevoz-audio-in".into())
+                .spawn(move || {
+                    let init_res = (|| -> Result<cpal::Stream> {
+                        let host = cpal::default_host();
+                        let device = host
+                            .default_input_device()
+                            .ok_or_else(|| anyhow!("no default microphone device found"))?;
+                        let supported = device
+                            .default_input_config()
+                            .context("querying default input config")?;
+                        let input_sr = supported.sample_rate().0;
+                        let channels = supported.channels() as usize;
+                        let sample_format = supported.sample_format();
+                        let config: StreamConfig = supported.into();
 
-            let stream = match sample_format {
-                SampleFormat::F32 => {
-                    let st = Arc::clone(&state);
-                    device.build_input_stream(
-                        &config,
-                        move |data: &[f32], _| push_mic_f32(&st, data, channels, input_sr),
-                        err_fn,
-                        None,
-                    )?
-                }
-                SampleFormat::I16 => {
-                    let st = Arc::clone(&state);
-                    device.build_input_stream(
-                        &config,
-                        move |data: &[i16], _| {
-                            let tmp: Vec<f32> = data.iter().map(|&v| v as f32 / 32768.0).collect();
-                            push_mic_f32(&st, &tmp, channels, input_sr);
-                        },
-                        err_fn,
-                        None,
-                    )?
-                }
-                SampleFormat::U16 => {
-                    let st = Arc::clone(&state);
-                    device.build_input_stream(
-                        &config,
-                        move |data: &[u16], _| {
-                            let tmp: Vec<f32> = data
-                                .iter()
-                                .map(|&v| (v as f32 / 65535.0) * 2.0 - 1.0)
-                                .collect();
-                            push_mic_f32(&st, &tmp, channels, input_sr);
-                        },
-                        err_fn,
-                        None,
-                    )?
-                }
-                other => return Err(anyhow!("unsupported mic sample format: {other:?}")),
-            };
+                        let state = Arc::new(Mutex::new(MicAccum {
+                            buf_16k: Vec::with_capacity(2560),
+                            on_frame: Box::new(on_frame_16k),
+                        }));
+                        let err_fn = |err| tracing::error!("mic capture stream error: {err}");
 
-            stream
-                .play()
-                .context("starting microphone capture stream")?;
-            Ok(Self { _stream: stream })
+                        let stream = match sample_format {
+                            SampleFormat::F32 => {
+                                let st = Arc::clone(&state);
+                                device.build_input_stream(
+                                    &config,
+                                    move |data: &[f32], _| {
+                                        push_mic_f32(&st, data, channels, input_sr)
+                                    },
+                                    err_fn,
+                                    None,
+                                )?
+                            }
+                            SampleFormat::I16 => {
+                                let st = Arc::clone(&state);
+                                device.build_input_stream(
+                                    &config,
+                                    move |data: &[i16], _| {
+                                        let tmp: Vec<f32> =
+                                            data.iter().map(|&v| v as f32 / 32768.0).collect();
+                                        push_mic_f32(&st, &tmp, channels, input_sr);
+                                    },
+                                    err_fn,
+                                    None,
+                                )?
+                            }
+                            SampleFormat::U16 => {
+                                let st = Arc::clone(&state);
+                                device.build_input_stream(
+                                    &config,
+                                    move |data: &[u16], _| {
+                                        let tmp: Vec<f32> = data
+                                            .iter()
+                                            .map(|&v| (v as f32 / 65535.0) * 2.0 - 1.0)
+                                            .collect();
+                                        push_mic_f32(&st, &tmp, channels, input_sr);
+                                    },
+                                    err_fn,
+                                    None,
+                                )?
+                            }
+                            other => {
+                                return Err(anyhow!("unsupported mic sample format: {other:?}"));
+                            }
+                        };
+
+                        stream
+                            .play()
+                            .context("starting microphone capture stream")?;
+                        Ok(stream)
+                    })();
+
+                    match init_res {
+                        Ok(_stream) => {
+                            let _ = ready_tx.send(Ok(()));
+                            let _ = shutdown_rx.recv();
+                        }
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e.to_string()));
+                        }
+                    }
+                })
+                .context("spawning microphone capture thread")?;
+
+            match ready_rx.recv() {
+                Ok(Ok(())) => Ok(Self {
+                    shutdown_tx: Some(shutdown_tx),
+                    owner_thread: Some(owner_thread),
+                }),
+                Ok(Err(msg)) => {
+                    let _ = owner_thread.join();
+                    Err(anyhow!("{msg}"))
+                }
+                Err(_) => {
+                    let _ = owner_thread.join();
+                    Err(anyhow!("microphone capture thread exited unexpectedly"))
+                }
+            }
+        }
+    }
+
+    impl Drop for CpalMicCapture {
+        fn drop(&mut self) {
+            if let Some(tx) = self.shutdown_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(handle) = self.owner_thread.take() {
+                let _ = handle.join();
+            }
         }
     }
 
