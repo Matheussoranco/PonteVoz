@@ -146,7 +146,6 @@ impl OptimaMtTranslator {
 
         let mut guard = self.sessions.lock().unwrap();
 
-        // 1) Run encoder once.
         let enc_input_ids =
             Tensor::from_array(Array2::from_shape_vec((1, src_len), src_ids)?).map_err(ort_err)?;
         let enc_attn_mask =
@@ -272,7 +271,6 @@ impl OptimaMtTranslator {
             generated.push(best_id as u32);
             next_token = picked;
 
-            // Update KV cache for the next decoding step.
             for layer in 0..num_layers {
                 past_dec_k[layer] = dec_out[format!("present.{layer}.decoder.key").as_str()]
                     .try_extract_array::<f32>()

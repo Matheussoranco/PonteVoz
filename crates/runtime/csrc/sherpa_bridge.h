@@ -12,7 +12,6 @@ typedef struct LtVadHandle LtVadHandle;
 typedef struct LtDenoiserHandle LtDenoiserHandle;
 typedef struct LtTtsHandle LtTtsHandle;
 
-/* --- Streaming ASR (Online Transducer: Kroko Zipformer2 or Nemotron 3.5) --- */
 LtAsrHandle *lt_asr_create_transducer(
     const char *encoder,
     const char *decoder,
@@ -42,7 +41,6 @@ int32_t lt_asr_get_result(
 void lt_asr_reset(LtAsrHandle *h);
 void lt_asr_destroy(LtAsrHandle *h);
 
-/* --- Silero VAD --- */
 LtVadHandle *lt_vad_create(
     const char *model_path,
     float threshold,
@@ -57,7 +55,6 @@ int32_t lt_vad_accept_and_detected(LtVadHandle *h, const float *samples, int32_t
 void lt_vad_reset(LtVadHandle *h);
 void lt_vad_destroy(LtVadHandle *h);
 
-/* --- Online Speech Denoiser (GTCRN) --- */
 LtDenoiserHandle *lt_denoiser_create(
     const char *gtcrn_model_path,
     int32_t num_threads,
@@ -74,7 +71,6 @@ float *lt_denoiser_run(
 void lt_denoiser_reset(LtDenoiserHandle *h);
 void lt_denoiser_destroy(LtDenoiserHandle *h);
 
-/* --- Offline TTS (Supertonic or Lexicon VITS) --- */
 LtTtsHandle *lt_tts_create_supertonic(
     const char *duration_predictor,
     const char *text_encoder,

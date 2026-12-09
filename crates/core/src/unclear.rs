@@ -54,7 +54,6 @@ fn is_non_lexical_noise(text: &str) -> bool {
         return true;
     }
 
-    // Detect degenerate single-character repetitions like "aaaa" or "hhhh".
     let lower: Vec<char> = text
         .chars()
         .filter(|c| c.is_alphabetic())

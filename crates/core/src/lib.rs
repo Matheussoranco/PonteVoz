@@ -248,11 +248,9 @@ mod integration_tests {
         session.flush_workers();
 
         let snap = session.snapshot();
-        // Phrase 2 was NEVER spoken; phrases 1 and 3 WERE spoken.
         assert_eq!(playback.played(), vec![1, 3]);
         assert_eq!(snap.counters.stale_audio_drops, 1);
         assert_eq!(snap.counters.phrases_spoken, 2);
-        // Scrollback retains all 3 in conversational order 1, 2, 3.
         let seqs: Vec<(u64, CaptionKind)> = snap
             .scrollback
             .iter()
@@ -266,7 +264,6 @@ mod integration_tests {
                 (3, CaptionKind::Spoken),
             ]
         );
-        // Current line is phrase 3 (never the stale phrase 2).
         assert_eq!(
             snap.current_caption.as_ref().unwrap().text,
             "EN:terceira frase atual"
@@ -332,7 +329,6 @@ mod integration_tests {
         clock.set(2100);
         session.push_audio_frame(&[0.0; 320], 2100).unwrap();
 
-        // Unclear marker recorded, ZERO audio played.
         assert!(playback.played().is_empty());
         assert_eq!(session.snapshot().counters.unclear_misses, 1);
         assert_eq!(session.snapshot().counters.stale_audio_drops, 0);
@@ -341,7 +337,6 @@ mod integration_tests {
             "Couldn't hear clearly"
         );
 
-        // Next intelligible phrase resumes normally without restarting session.
         clock.set(2200);
         session.push_audio_frame(&[0.1; 320], 2200).unwrap();
         session.flush_workers();
@@ -391,14 +386,12 @@ mod integration_tests {
         session.flush_workers();
         assert_eq!(session.snapshot().scrollback.len(), 1);
 
-        // Stop wipes everything.
         let final_counters = session.stop().unwrap();
         assert_eq!(final_counters.phrases_spoken, 1);
         assert_eq!(session.state(), SessionState::Idle);
         assert!(session.snapshot().scrollback.is_empty());
         assert!(session.snapshot().current_caption.is_none());
 
-        // Fresh session does not restore previous scrollback.
         let id3 = session.start();
         assert_ne!(id3, id1);
         assert!(session.snapshot().scrollback.is_empty());

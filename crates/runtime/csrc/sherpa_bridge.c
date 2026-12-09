@@ -161,7 +161,6 @@ void lt_asr_destroy(LtAsrHandle *h) {
     free(h);
 }
 
-/* --- Silero VAD --- */
 struct LtVadHandle {
     const SherpaOnnxVoiceActivityDetector *vad;
     int32_t window_size;
@@ -254,7 +253,6 @@ void lt_vad_destroy(LtVadHandle *h) {
     free(h);
 }
 
-/* --- Online Speech Denoiser (GTCRN) --- */
 struct LtDenoiserHandle {
     const SherpaOnnxOnlineSpeechDenoiser *sd;
 };
@@ -333,7 +331,6 @@ void lt_denoiser_destroy(LtDenoiserHandle *h) {
     free(h);
 }
 
-/* --- Offline TTS --- */
 struct LtTtsHandle {
     const SherpaOnnxOfflineTts *tts;
     int32_t is_supertonic;

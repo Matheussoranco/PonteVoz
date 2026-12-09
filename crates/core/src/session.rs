@@ -115,7 +115,6 @@ impl LiveSession {
         let (phrase_tx, phrase_rx) = mpsc::channel::<CommittedPhrase>();
         let (utt_tx, utt_rx) = mpsc::channel::<ReadyUtterance>();
 
-        // Stage 1 worker: PT -> EN translation + EN TTS synthesis.
         let mt_tts_handle = {
             let cancel = Arc::clone(&cancel);
             let translator = Arc::clone(&self.translator);
@@ -197,7 +196,6 @@ impl LiveSession {
                 .expect("spawn mt-tts worker")
         };
 
-        // Stage 2 worker: serial headphone playback with staleness check + onset alignment.
         let playback_handle = {
             let cancel = Arc::clone(&cancel);
             let scheduler = Arc::clone(&scheduler);
