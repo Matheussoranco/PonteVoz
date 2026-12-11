@@ -5,8 +5,6 @@ use crate::types::{
 };
 use std::sync::{Arc, Mutex};
 
-/// Manages the active session's scrollback, active caption alignment, staleness cutoff,
-/// unclear markers, and strict in-memory wipe on Stop.
 pub struct PlaybackScheduler {
     config: SessionConfig,
     session_id: u64,
@@ -67,7 +65,6 @@ impl PlaybackScheduler {
         guard.counters.phrases_committed += 1;
     }
 
-    /// Records a brief visual unclear marker (NEVER spoken aloud).
     pub fn mark_unclear(
         &self,
         seq_id: u64,
@@ -104,10 +101,6 @@ impl PlaybackScheduler {
         self.ui.emit(UiEvent::UnclearMarkerShown(entry));
     }
 
-    /// Evaluates staleness right before playback:
-    /// - If overdue (`now_ms - source_phrase_end_ms > stale_cutoff_ms`), drops audio permanently
-    ///   and retains the caption in conversational scrollback order without making it the current line.
-    /// - Otherwise plays audio and updates the current caption ONLY when the audio onset callback fires.
     pub fn dispatch_utterance(&self, mut utt: ReadyUtterance) -> Result<(), CoreError> {
         {
             let guard = self.state.lock().unwrap();
@@ -121,7 +114,6 @@ impl PlaybackScheduler {
         let age_ms = now_ms - utt.source_phrase_end_ms;
 
         if age_ms > self.config.stale_cutoff_ms {
-            // Stale audio: discard PCM immediately, never play later, keep caption in scrollback order.
             utt.audio.wipe();
             let entry = {
                 let mut guard = self.state.lock().unwrap();
@@ -136,7 +128,6 @@ impl PlaybackScheduler {
                     timestamp_ms: now_ms,
                 };
                 insert_ordered(&mut guard.scrollback, entry.clone());
-                // Critically: do NOT overwrite `guard.current_caption`!
                 entry
             };
 
@@ -153,7 +144,6 @@ impl PlaybackScheduler {
             return Ok(());
         }
 
-        // Fresh audio: caption must appear ONLY when audible playback starts.
         let audio_duration_ms = utt.audio.duration_ms();
         let state_ref = Arc::clone(&self.state);
         let metrics_ref = Arc::clone(&self.metrics);
@@ -177,7 +167,6 @@ impl PlaybackScheduler {
                 if mid_turn {
                     guard.counters.mid_turn_spoken += 1;
                 }
-                // Clear any transient unclear banner once normal speech resumes.
                 guard.unclear_banner = None;
                 let entry = CaptionEntry {
                     seq_id,
@@ -211,7 +200,6 @@ impl PlaybackScheduler {
         self.playback.play_blocking(seq_id, utt.audio, on_onset)
     }
 
-    /// Stops playback, wipes all in-memory captions/scrollback, and returns final numeric counters.
     pub fn stop_and_wipe(&self) -> SessionCounters {
         self.playback.stop_and_flush();
         let counters = {
@@ -238,7 +226,6 @@ impl PlaybackScheduler {
     }
 }
 
-/// Inserts a caption entry into scrollback preserving conversational `seq_id` order.
 fn insert_ordered(scrollback: &mut Vec<CaptionEntry>, entry: CaptionEntry) {
     match scrollback.binary_search_by_key(&entry.seq_id, |e| e.seq_id) {
         Ok(idx) => scrollback[idx] = entry,

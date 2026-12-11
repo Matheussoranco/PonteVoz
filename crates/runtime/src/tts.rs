@@ -12,11 +12,8 @@ use std::sync::Mutex;
 pub struct TtsRuntimeConfig {
     pub num_threads: i32,
     pub speaker_id: i32,
-    /// Slightly brisk speed (1.10..1.15) keeps live headphone playback caught up with speakers.
     pub speed: f32,
-    /// Flow-matching steps for Supertonic (2..5; 3 gives a strong latency/quality balance on CPU).
     pub supertonic_steps: i32,
-    /// Trim dead-air padding at start and end of synthesized phrases to reduce queue backlog.
     pub trim_silence: bool,
 }
 
@@ -32,13 +29,11 @@ impl Default for TtsRuntimeConfig {
     }
 }
 
-/// Offline TTS synthesizer backed by `sherpa-onnx` (Supertonic INT8 or Lexicon VITS).
 pub struct SherpaSynthesizer {
     handle: Mutex<*mut LtTtsHandle>,
     cfg: TtsRuntimeConfig,
 }
 
-// Safety: access to the raw pointer is serialized through `Mutex`.
 unsafe impl Send for SherpaSynthesizer {}
 unsafe impl Sync for SherpaSynthesizer {}
 
@@ -105,7 +100,6 @@ impl SherpaSynthesizer {
         })
     }
 
-    /// Synthesize text with an explicit language code (e.g. `"en"` or `"pt"` for Supertonic fixture generation).
     pub fn synthesize_lang(&self, text: &str, lang: &str) -> Result<AudioChunk, CoreError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -164,8 +158,6 @@ impl Drop for SherpaSynthesizer {
     }
 }
 
-/// Removes leading and trailing near-silence padding from TTS waveforms while keeping
-/// a short natural margin (`margin_ms`) so consecutive spoken phrases stay tight and live.
 fn trim_edge_silence(
     samples: Vec<f32>,
     sample_rate: u32,

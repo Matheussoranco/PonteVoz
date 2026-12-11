@@ -9,3 +9,5 @@
 - [ ] On each representative device, measure short source-phrase end to actual English audio onset; aim for a median of one second or less and preserve signed offsets when English begins before the phrase ends.
 - [ ] Verify separately that English audio starts before the original speaker finishes on longer turns. Use a repeatable phrase alignment and timing protocol.
 - [ ] Report slow cases, stale audio drops, and missed or suppressed speech alongside timing by device. Report a failed target explicitly; do not count an incomplete or captions-only session as a pass.
+
+**GitHub issue:** https://github.com/Matheussoranco/PonteVoz/issues/5

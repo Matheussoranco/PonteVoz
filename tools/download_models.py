@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Download and verify offline models and prebuilt sherpa-onnx native libraries.
-
-Models (all run locally via ONNX Runtime / sherpa-onnx with zero network access after setup):
-  - ASR (lightweight):   hudaiapa88/sherpa-stt-onnx pt/kroko_64l (~147 MB INT8 Zipformer2 streaming)
-  - ASR (high-accuracy): sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11 (~650 MB INT8 pt-BR)
-  - VAD:                 silero_vad.int8.onnx (~1.8 MB)
-  - Speech enhancement:  gtcrn_simple.onnx (~50 KB, for busy-cafe denoising)
-  - MT (PT -> EN):       OptimaMT/pt-en (~100 MB INT8 MarianMT encoder + merged KV-cache decoder)
-  - TTS (EN, fast):      sherpa-onnx-supertonic-tts-int8-2026-03-06 (~81 MB INT8, zero espeak-ng)
-                         or vits-ljs (~104 MB lexicon-based VITS, zero espeak-ng)
-"""
 
 from __future__ import annotations
 
@@ -91,7 +80,6 @@ def sha256_file(path: Path) -> str:
 
 
 def normalize_android_layout(out_dir: Path) -> None:
-    """Ensure Android .so files are present under out_dir/jniLibs/<abi>/ regardless of archive structure."""
     jni_root = out_dir / "jniLibs"
     for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "x86"):
         if (jni_root / abi / "libsherpa-onnx-c-api.so").exists():
@@ -106,7 +94,6 @@ def normalize_android_layout(out_dir: Path) -> None:
 
 
 def normalize_win_layout(out_dir: Path) -> None:
-    """Ensure Windows .lib and .dll files are discoverable under out_dir/lib/."""
     lib_dir = out_dir / "lib"
     lib_dir.mkdir(parents=True, exist_ok=True)
     for ext in ("*.lib", "*.dll"):

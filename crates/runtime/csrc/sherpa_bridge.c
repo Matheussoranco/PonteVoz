@@ -18,6 +18,7 @@ LtAsrHandle *lt_asr_create_transducer(
     const char *model_type,
     int32_t num_threads,
     const char *provider,
+    const char *decoding_method,
     int32_t enable_endpoint,
     float rule1_min_trailing_silence,
     float rule2_min_trailing_silence,
@@ -39,7 +40,8 @@ LtAsrHandle *lt_asr_create_transducer(
         cfg.model_config.model_type = model_type;
     }
 
-    cfg.decoding_method = "greedy_search";
+    cfg.decoding_method =
+        (decoding_method && decoding_method[0]) ? decoding_method : "greedy_search";
     cfg.max_active_paths = 4;
     cfg.enable_endpoint = enable_endpoint;
     cfg.rule1_min_trailing_silence = rule1_min_trailing_silence;
@@ -141,6 +143,93 @@ int32_t lt_asr_get_result(
     return (int32_t)len;
 }
 
+/* Streaming transducers only emit text once a full encoder chunk (≈1.3 s for Kroko)
+ * is buffered, so at a pause the last words are still undecoded. Pad with silence,
+ * mark input finished, decode everything, then replace the stream (an online stream
+ * cannot accept audio after InputFinished). */
+int32_t lt_asr_finish_utterance(
+    LtAsrHandle *h,
+    int32_t tail_padding_samples,
+    char *out_utf8,
+    int32_t out_cap) {
+    if (!h || !h->recognizer || !h->stream || !out_utf8 || out_cap <= 0) {
+        return -1;
+    }
+    out_utf8[0] = '\0';
+
+    if (tail_padding_samples > 0) {
+        float *zeros = (float *)calloc((size_t)tail_padding_samples, sizeof(float));
+        if (zeros) {
+            SherpaOnnxOnlineStreamAcceptWaveform(h->stream, 16000, zeros, tail_padding_samples);
+            free(zeros);
+        }
+    }
+    SherpaOnnxOnlineStreamInputFinished(h->stream);
+    while (SherpaOnnxIsOnlineStreamReady(h->recognizer, h->stream)) {
+        SherpaOnnxDecodeOnlineStream(h->recognizer, h->stream);
+    }
+
+    int32_t len = 0;
+    const SherpaOnnxOnlineRecognizerResult *res =
+        SherpaOnnxGetOnlineStreamResult(h->recognizer, h->stream);
+    if (res) {
+        const char *text = res->text ? res->text : "";
+        size_t n = strlen(text);
+        if ((int32_t)n >= out_cap) {
+            n = (size_t)(out_cap - 1);
+        }
+        memcpy(out_utf8, text, n);
+        out_utf8[n] = '\0';
+        len = (int32_t)n;
+        SherpaOnnxDestroyOnlineRecognizerResult(res);
+    }
+
+    const SherpaOnnxOnlineStream *fresh = SherpaOnnxCreateOnlineStream(h->recognizer);
+    if (fresh) {
+        SherpaOnnxDestroyOnlineStream(h->stream);
+        h->stream = fresh;
+    } else {
+        SherpaOnnxOnlineStreamReset(h->recognizer, h->stream);
+    }
+    return len;
+}
+
+/* Start time (s, relative to the stream) of each whitespace-separated word in the
+ * current result. A token starting with U+2581 ("▁") begins a new word. Returns the
+ * word count, or 0 when the model gives no timestamps. */
+int32_t lt_asr_get_word_starts(LtAsrHandle *h, float *out_secs, int32_t cap) {
+    if (!h || !h->recognizer || !h->stream || !out_secs || cap <= 0) {
+        return 0;
+    }
+    const SherpaOnnxOnlineRecognizerResult *res =
+        SherpaOnnxGetOnlineStreamResult(h->recognizer, h->stream);
+    if (!res) {
+        return 0;
+    }
+    int32_t words = 0;
+    if (res->timestamps && res->tokens_arr) {
+        for (int32_t i = 0; i < res->count && words < cap; ++i) {
+            const char *tok = res->tokens_arr[i];
+            if (!tok || !tok[0]) {
+                continue;
+            }
+            int bpe_mark = (unsigned char)tok[0] == 0xE2 && (unsigned char)tok[1] == 0x96 &&
+                           (unsigned char)tok[2] == 0x81;
+            int starts_word = bpe_mark || tok[0] == ' ';
+            if (starts_word || words == 0) {
+                /* A bare word marker at the very end is not a word yet. */
+                const char *rest = tok + (bpe_mark ? 3 : 1);
+                if (starts_word && rest[0] == '\0' && i + 1 >= res->count) {
+                    continue;
+                }
+                out_secs[words++] = res->timestamps[i];
+            }
+        }
+    }
+    SherpaOnnxDestroyOnlineRecognizerResult(res);
+    return words;
+}
+
 void lt_asr_reset(LtAsrHandle *h) {
     if (!h || !h->recognizer || !h->stream) {
         return;
@@ -166,6 +255,8 @@ struct LtVadHandle {
     int32_t window_size;
     float *pending;
     int32_t pending_len;
+    int64_t fed_total;     /* samples handed to the detector since create/reset */
+    int64_t last_seg_end;  /* end sample of the most recently finished segment, or -1 */
 };
 
 LtVadHandle *lt_vad_create(
@@ -204,6 +295,8 @@ LtVadHandle *lt_vad_create(
     h->window_size = cfg.silero_vad.window_size;
     h->pending = (float *)calloc((size_t)h->window_size, sizeof(float));
     h->pending_len = 0;
+    h->fed_total = 0;
+    h->last_seg_end = -1;
     return h;
 }
 
@@ -225,7 +318,15 @@ int32_t lt_vad_accept_and_detected(LtVadHandle *h, const float *samples, int32_t
         if (h->pending_len == ws) {
             SherpaOnnxVoiceActivityDetectorAcceptWaveform(h->vad, h->pending, ws);
             h->pending_len = 0;
+            h->fed_total += ws;
             while (!SherpaOnnxVoiceActivityDetectorEmpty(h->vad)) {
+                const SherpaOnnxSpeechSegment *seg = SherpaOnnxVoiceActivityDetectorFront(h->vad);
+                if (seg) {
+                    if (seg->start >= 0) {
+                        h->last_seg_end = seg->start + seg->n;
+                    }
+                    SherpaOnnxDestroySpeechSegment(seg);
+                }
                 SherpaOnnxVoiceActivityDetectorPop(h->vad);
             }
         }
@@ -240,6 +341,20 @@ void lt_vad_reset(LtVadHandle *h) {
     }
     SherpaOnnxVoiceActivityDetectorReset(h->vad);
     h->pending_len = 0;
+    h->fed_total = 0;
+    h->last_seg_end = -1;
+}
+
+/* Samples of audio received after the end of the speech segment that most recently
+ * finished, or -1 if none finished since the last call. The detector only reports a
+ * segment once min_silence_duration has elapsed, so this recovers the true speech end. */
+int64_t lt_vad_take_trailing_samples(LtVadHandle *h) {
+    if (!h || h->last_seg_end < 0) {
+        return -1;
+    }
+    int64_t trailing = h->fed_total + h->pending_len - h->last_seg_end;
+    h->last_seg_end = -1;
+    return trailing;
 }
 
 void lt_vad_destroy(LtVadHandle *h) {

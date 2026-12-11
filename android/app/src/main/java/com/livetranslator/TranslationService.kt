@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,16 +38,6 @@ data class SessionUiSnapshot(
     val error: String? = null,
 )
 
-/**
- * Foreground Service keeping microphone capture, streaming PT->EN translation, and headphone
- * playback running reliably when the Android display is locked (Ticket 07).
- *
- * Guarantees:
- * - Locking/unlocking or re-opening MainActivity never duplicates or restarts capture/pipeline.
- * - Visible ongoing notification with an explicit one-tap STOP action.
- * - On Stop: halts mic & playback, discards queued audio, clears in-memory captions/scrollback,
- *   and leaves zero recordings or transcripts on disk.
- */
 class TranslationService : Service(), NativeBridge.Callback {
     companion object {
         const val ACTION_START = "com.livetranslator.ACTION_START"
@@ -108,16 +100,10 @@ class TranslationService : Service(), NativeBridge.Callback {
     }
 
     private fun handleStart(enableDenoiser: Boolean, staleCutoffMs: Long) {
-        // Idempotent: if already listening (e.g. screen lock/unlock or activity rebind), do not restart!
         if (engineHandle != 0L) return
 
-        val modelsDir = ModelManager.modelsDir(this)
-        if (!NativeBridge.nativeCheckOfflineReady(modelsDir.absolutePath, "kroko_64l")) {
-            _uiState.update { it.copy(error = "Models are not prepared for offline use.") }
-            stopSelf()
-            return
-        }
-
+        // Started via startForegroundService(): promote before any early exit, or
+        // Android kills the app for not calling startForeground() in time.
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -129,12 +115,18 @@ class TranslationService : Service(), NativeBridge.Callback {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LiveTranslator::Session").apply {
-            acquire(2 * 60 * 60 * 1000L) // 2 hour safety timeout
+        val modelsDir = ModelManager.modelsDir(this)
+        if (!NativeBridge.nativeCheckOfflineReady(modelsDir.absolutePath, "kroko_64l")) {
+            handleStop("Models are not prepared for offline use.")
+            stopSelf()
+            return
         }
 
-        // Pin to 2 threads for big.LITTLE entry-level ARM cores.
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LiveTranslator::Session").apply {
+            acquire(2 * 60 * 60 * 1000L)
+        }
+
         val handle = NativeBridge.nativeCreate(
             modelsDir = modelsDir.absolutePath,
             asrProfile = "kroko_64l",
@@ -144,23 +136,33 @@ class TranslationService : Service(), NativeBridge.Callback {
             callback = this,
         )
         if (handle == 0L) {
-            _uiState.update { it.copy(error = "Failed to initialize offline translation engine.") }
-            handleStop()
+            handleStop("Failed to initialize offline translation engine.")
             stopSelf()
             return
         }
 
         engineHandle = handle
         NativeBridge.nativeStart(handle)
-        audioEngine.startCapture { frame ->
-            val h = engineHandle
-            if (h != 0L) {
-                NativeBridge.nativePushAudio(h, frame)
+        try {
+            audioEngine.startCapture(onError = { message ->
+                Handler(Looper.getMainLooper()).post {
+                    if (engineHandle == handle) {
+                        handleStop(message)
+                        stopSelf()
+                    }
+                }
+            }) { frame, frameAgeMs ->
+                check(NativeBridge.nativePushAudio(handle, frame, frameAgeMs) == 0) {
+                    "Could not process microphone audio."
+                }
             }
+        } catch (e: Exception) {
+            handleStop(e.message ?: "Could not start microphone.")
+            stopSelf()
         }
     }
 
-    private fun handleStop() {
+    private fun handleStop(error: String? = null) {
         audioEngine.stopCapture()
         audioEngine.stopAndFlushPlayback()
         val h = engineHandle
@@ -171,12 +173,12 @@ class TranslationService : Service(), NativeBridge.Callback {
         }
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        _uiState.value = SessionUiSnapshot(listening = false)
+        _uiState.value = SessionUiSnapshot(error = error)
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     override fun onDestroy() {
-        handleStop()
+        if (engineHandle != 0L || wakeLock != null) handleStop()
         super.onDestroy()
     }
 
@@ -200,7 +202,6 @@ class TranslationService : Service(), NativeBridge.Callback {
             NativeBridge.UI_STALE_CAPTION -> {
                 val item = CaptionItem(seqId, CaptionItemKind.STALE_SKIPPED, text, timestampMs)
                 _uiState.update { st ->
-                    // Keep stale caption in scrollback order WITHOUT replacing currentCaption.
                     st.copy(scrollback = insertOrdered(st.scrollback, item))
                 }
             }
@@ -216,13 +217,12 @@ class TranslationService : Service(), NativeBridge.Callback {
             }
 
             NativeBridge.UI_SESSION_CLEARED -> {
-                _uiState.value = SessionUiSnapshot(listening = false)
+                _uiState.value = SessionUiSnapshot(error = error)
             }
         }
     }
 
     override fun onMetricsJson(jsonLine: String) {
-        // Strictly numeric metrics only (zero speech or text).
         _uiState.update { it.copy(lastMetricsJson = jsonLine) }
     }
 
@@ -273,6 +273,9 @@ class TranslationService : Service(), NativeBridge.Callback {
             .setContentText("PT-BR -> EN offline headphone translation active")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            // Show the indicator and Stop action on the lock screen too.
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_media_pause, "Stop & Clear", stopIntent)
             .build()

@@ -108,9 +108,6 @@ mod android {
             let sample_rate = audio.sample_rate as i32;
             audio.wipe();
 
-            // Kotlin `AudioEngine.playBlocking` writes the first chunk to AudioTrack and invokes
-            // `NativeBridge.nativeNotifyOnset(onsetPtr, onsetMs)` right at audible onset, or
-            // `NativeBridge.nativeDropOnset(onsetPtr)` if cancelled before audio started.
             let onset_ptr = Box::into_raw(Box::new(on_onset)) as jlong;
             env.call_method(
                 self.callback_obj.as_obj(),
@@ -284,6 +281,7 @@ mod android {
         _cls: JClass,
         handle: jlong,
         pcm: JFloatArray,
+        frame_age_ms: jlong,
     ) -> jint {
         if handle == 0 {
             return -1;
@@ -299,8 +297,10 @@ mod android {
             return -1;
         }
         let eng = unsafe { &*(handle as *const AndroidEngine) };
-        let now = eng.clock.now_ms();
-        match eng.session.push_audio_frame(&buf, now) {
+        // The frame may have waited in the AudioRecord buffer while ASR caught up;
+        // stamp it with when it was captured, not when it was read.
+        let frame_end_ms = eng.clock.now_ms() - frame_age_ms.clamp(0, 10_000);
+        match eng.session.push_audio_frame(&buf, frame_end_ms) {
             Ok(()) => 0,
             Err(_) => -1,
         }
