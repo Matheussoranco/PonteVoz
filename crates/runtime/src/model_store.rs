@@ -2,7 +2,6 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Resolved local paths for a complete offline PT-BR -> EN translation stack.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelBundle {
     pub root_dir: PathBuf,
@@ -20,9 +19,7 @@ pub struct AsrModelPaths {
     pub decoder: PathBuf,
     pub joiner: PathBuf,
     pub tokens: PathBuf,
-    /// Optional explicit sherpa-onnx `model_type` (e.g. `"nemo_transducer"` for Nemotron 3.5).
     pub model_type: Option<String>,
-    /// Optional stream language option (e.g. `"pt-BR"` for Nemotron 3.5).
     pub stream_language: Option<String>,
 }
 
@@ -44,7 +41,6 @@ pub enum TtsModelPaths {
     },
 }
 
-/// Offline readiness report suitable for displaying in the UI before going offline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfflineReadiness {
     pub ready: bool,
@@ -64,7 +60,6 @@ struct ManifestJson {
 }
 
 impl ModelBundle {
-    /// Discovers and validates an offline model bundle inside `models_dir` with zero network access.
     pub fn discover(models_dir: &Path, asr_override: Option<&str>) -> Result<Self> {
         let manifest_path = models_dir.join("manifest.json");
         let manifest: Option<ManifestJson> = if manifest_path.exists() {
@@ -142,7 +137,6 @@ impl ModelBundle {
         })
     }
 
-    /// Checks whether every required offline model artifact exists and is non-empty.
     pub fn check_readiness(&self) -> OfflineReadiness {
         let mut required = vec![
             self.asr.encoder.clone(),

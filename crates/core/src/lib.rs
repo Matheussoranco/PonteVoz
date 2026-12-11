@@ -150,6 +150,7 @@ mod integration_tests {
             confidence: Some(0.95),
             last_token_end_ms: last_tok_ms,
             rms_db: -18.0,
+            word_start_ms: Vec::new(),
         }
     }
 
@@ -160,7 +161,6 @@ mod integration_tests {
         let ui = Arc::new(VecUi::default());
         let playback = Arc::new(RecordingPlayback::new(Arc::clone(&clock), 20, 100));
 
-        // Phrase ends at t=1500, but onset happens at t=1120 -> negative signed offset (-380ms).
         let asr = ScriptedAsr::new(vec![asr_step("bom dia pessoal", false, true, Some(1500))]);
         let session = LiveSession::new(
             SessionConfig::default(),
@@ -209,7 +209,6 @@ mod integration_tests {
         let clock = Arc::new(FakeClock::new(1000));
         let metrics = Arc::new(VecMetrics::default());
         let ui = Arc::new(VecUi::default());
-        // Make each played utterance take 3500ms so phrase 2 becomes stale (> 2000ms cutoff).
         let playback = Arc::new(RecordingPlayback::new(Arc::clone(&clock), 20, 3500));
 
         let mut cfg = SessionConfig::default();
@@ -241,7 +240,6 @@ mod integration_tests {
         session.start();
         session.push_audio_frame(&[0.1; 320], 1000).unwrap();
         session.push_audio_frame(&[0.1; 320], 1100).unwrap();
-        // Let phrase 1 finish playing (clock advances past 4500ms) and phrase 2 be dropped as stale.
         std::thread::sleep(std::time::Duration::from_millis(40));
         clock.set(5000);
         session.push_audio_frame(&[0.1; 320], 5000).unwrap();
@@ -285,6 +283,7 @@ mod integration_tests {
                 confidence: None,
                 last_token_end_ms: None,
                 rms_db: -25.0,
+                word_start_ms: Vec::new(),
             },
             AsrStepOutput {
                 partial_text: String::new(),
@@ -293,6 +292,7 @@ mod integration_tests {
                 confidence: None,
                 last_token_end_ms: None,
                 rms_db: -24.0,
+                word_start_ms: Vec::new(),
             },
             AsrStepOutput {
                 partial_text: String::new(),
@@ -301,6 +301,7 @@ mod integration_tests {
                 confidence: None,
                 last_token_end_ms: None,
                 rms_db: -65.0,
+                word_start_ms: Vec::new(),
             },
             asr_step("agora está claro", false, true, Some(2200)),
         ]);

@@ -47,8 +47,16 @@ Microphone (16 kHz mono PCM, 80 ms frames)
 
 ## 2. Prototype Rules (Tickets 03 & 04)
 
+### Timing Definitions (used by latency, staleness, and `tools/analyze_metrics.py`)
+- **Source phrase end** (`source_phrase_end_ms`) is when the speech actually ended, on the session's monotonic clock:
+  - Phrase closed by a pause: the end of the Silero VAD speech segment. The VAD only reports a pause after `vad_min_silence_s` (0.5 s) of silence, so that wait counts against latency rather than being hidden.
+  - Mid-turn phrase: the recognizer's start timestamp of the next word (falls back to when the last word first appeared, which is later, if the model gives no timestamps).
+  - Microphone frames are stamped with their capture time (cpal `capture` timestamp on desktop, `AudioRecord.getTimestamp` on Android), not with when ASR got to them.
+- **English onset** (`playback_onset_ms`) is when the phrase's first sample is audible: cpal's predicted `playback` instant on desktop, the `AudioTrack` presentation timestamp on Android.
+- **Long-turn check:** a turn with mid-turn commits passes when its first English onset precedes the turn's final source phrase end.
+
 ### Staleness Rule (`stale_cutoff_ms`, default `2500 ms`)
-- Every committed phrase records `source_phrase_end_ms` (monotonic clock).
+- Every committed phrase records `source_phrase_end_ms` (monotonic clock, as defined above).
 - **Early short-circuit:** If `mt_done_ms - source_phrase_end_ms > stale_cutoff_ms`, TTS synthesis is skipped so CPU stays free to catch up with the live speaker.
 - **Playback gate:** Immediately before submitting PCM to the headphone output stream, if `now_ms - source_phrase_end_ms > stale_cutoff_ms`, audio is discarded and **never played later**, even after the queue drains.
 - **Scrollback retention:** Dropped phrases are inserted into in-memory scrollback in original conversational `seq_id` order tagged `[audio skipped]`, **without** replacing the current active caption line.
@@ -67,7 +75,7 @@ Microphone (16 kHz mono PCM, 80 ms frames)
 ## 3. Building & Running
 
 ### Linux (Development & Automated Benchmarks)
-Note: Building `live-translator-desktop` with live audio on Linux requires ALSA development headers (`sudo dnf install alsa-lib-devel` on Fedora or `sudo apt install libasound2-dev` on Debian/Ubuntu). Headless CLI benchmarks (`live-translator-cli`) and `live-translator-core` tests require no ALSA headers.
+Note: Building `live-translator-desktop` with live audio on Linux requires ALSA development headers (`sudo dnf install alsa-lib-devel` on Fedora or `sudo apt install libasound2-dev` on Debian/Ubuntu). Without them, point pkg-config at the runtime library instead: write an `alsa.pc` with `Libs: -L<dir> -lasound` into `<dir>`, symlink `<dir>/libasound.so` to `/usr/lib64/libasound.so.2`, and build with `PKG_CONFIG_PATH=<dir>`. Headless CLI benchmarks (`live-translator-cli`) and `live-translator-core` tests require no ALSA headers.
 ```bash
 python3 tools/download_models.py --libs linux-x64 --asr kroko_64l --tts supertonic
 cargo test -p live-translator-core

@@ -33,40 +33,36 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Verify that all required models exist locally for offline operation.
+    #[command(about = "Verify that all required models exist locally for offline operation")]
     Check,
-    /// Measure local PT -> EN MT and EN TTS latency on a single Portuguese phrase.
+    #[command(about = "Measure local PT -> EN MT and EN TTS latency on a single Portuguese phrase")]
     ProbeText {
         text: String,
         #[arg(long, default_value_t = 3)]
         supertonic_steps: i32,
     },
-    /// Generate a repeatable 16 kHz mono Brazilian Portuguese conversation WAV fixture.
+    #[command(about = "Generate a repeatable 16 kHz mono Brazilian Portuguese conversation WAV fixture")]
     GenFixture {
         #[arg(long, default_value = "fixtures/generated/quiet_pt_br.wav")]
         output: PathBuf,
-        /// Add synthetic café ambient noise (dB SNR, e.g. 12.0) to simulate a busy café.
-        #[arg(long)]
+        #[arg(long, help = "Add synthetic café ambient noise (dB SNR, e.g. 12.0) to simulate a busy café")]
         cafe_noise_snr_db: Option<f32>,
     },
-    /// Deterministic WAV-seam benchmark through the full live streaming pipeline.
+    #[command(about = "Deterministic WAV-seam benchmark through the full live streaming pipeline")]
     BenchWav {
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
         metrics_out: Option<PathBuf>,
-        /// Feed audio at real-time 1x pacing to measure live latency & staleness accurately.
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, help = "Feed audio at real-time 1x pacing to measure live latency & staleness accurately")]
         realtime: bool,
-        /// Enable GTCRN online speech denoiser (busy café mode).
-        #[arg(long, default_value_t = false)]
+        #[arg(long, default_value_t = false, help = "Enable GTCRN online speech denoiser (busy café mode)")]
         denoiser: bool,
         #[arg(long, default_value_t = 2500)]
         stale_cutoff_ms: i64,
         #[arg(long, default_value_t = 3)]
         supertonic_steps: i32,
-        /// Artificial extra playback delay (ms) to test stale-drop behavior deterministically.
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, help = "Artificial extra playback delay (ms) to test stale-drop behavior deterministically")]
         inject_playback_delay_ms: u64,
     },
 }
@@ -146,7 +142,6 @@ impl UiSink for ConsoleUiSink {
     }
 }
 
-/// Simulated real-time headphone playback for deterministic headless benchmarks.
 struct SimulatedHeadphonePlayback {
     clock: Arc<SystemClock>,
     cancelled: AtomicBool,
@@ -256,7 +251,6 @@ fn generate_pt_fixture(
         },
     )?;
 
-    // Mix of short Brazilian Portuguese phrases + a longer multi-clause turn.
     let turns = [
         ("Bom dia pessoal, tudo bem com vocês?", 1200usize),
         (
@@ -270,7 +264,7 @@ fn generate_pt_fixture(
         ),
     ];
 
-    let mut pcm_16k: Vec<f32> = vec![0.0; 16_000 / 2]; // 500ms lead-in silence
+    let mut pcm_16k: Vec<f32> = vec![0.0; 16_000 / 2];
     for (pt_line, pause_ms) in turns {
         let chunk = tts.synthesize_lang(pt_line, "pt")?;
         let resampled = resample_to_16k(&chunk.samples, chunk.sample_rate);
@@ -278,7 +272,6 @@ fn generate_pt_fixture(
         pcm_16k.extend(std::iter::repeat_n(0.0f32, (16_000 * pause_ms) / 1000));
     }
 
-    // Optional deterministic pink-ish ambient café noise mix.
     if let Some(snr_db) = cafe_noise_snr_db {
         let speech_rms = (pcm_16k
             .iter()
@@ -290,7 +283,6 @@ fn generate_pt_fixture(
         let mut rng_state: u64 = 0x9E37_79B9_7F4A_7C15;
         let mut lp = 0.0f64;
         for s in &mut pcm_16k {
-            // Deterministic LCG + low-pass filter to approximate room/café chatter spectrum.
             rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
             let u = ((rng_state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0;
             lp = 0.85 * lp + 0.15 * u;

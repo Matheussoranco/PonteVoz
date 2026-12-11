@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Analyze strictly numeric JSONL session telemetry against SPEC.md V1 acceptance metrics.
-
-Reports together (per SPEC.md):
-  - Median signed phrase-end -> English audio onset latency (target: <= 1000 ms)
-  - Negative signed offsets (true overlap when English begins before phrase ends)
-  - Slow cases (p90, p95, max, count > 1000 ms, count > 1500 ms)
-  - Mid-turn audio starts during longer turns
-  - Stale audio drops (overdue audio skipped, caption kept in scrollback)
-  - Unclear / missed speech segments (counted separately from stale drops)
-  - Stage breakdown (ASR->MT, MT->TTS, TTS->onset) to localize stalls
-"""
 
 from __future__ import annotations
 
@@ -30,6 +19,38 @@ def percentile(sorted_vals: list[int], pct: float) -> float:
     if f == c:
         return float(sorted_vals[int(k)])
     return sorted_vals[f] * (c - k) + sorted_vals[c] * (k - f)
+
+
+def long_turn_leads(played: list[dict], stale: list[dict], unclear: list[dict]) -> list[int]:
+    """For each long turn (one with mid-turn commits), how far ahead of the speaker
+    finishing the first English audio started (ms; positive = during the turn).
+
+    A turn is a run of mid-turn phrases closed by a non-mid-turn phrase or an
+    unclear marker; its end is that closing item's source end. Turns where no
+    audio played at all are reported as None (they failed the check)."""
+    items = []
+    for e in played:
+        items.append((e["seq_id"], e["mid_turn"], e["source_phrase_end_ms"], e["playback_onset_ms"]))
+    for e in stale:
+        items.append((e["seq_id"], e["mid_turn"], e["source_phrase_end_ms"], None))
+    for e in unclear:
+        items.append((e["seq_id"], False, e["segment_end_ms"], None))
+    items.sort()
+
+    leads = []
+    onsets: list[int] = []
+    in_long_turn = False
+    for _seq, mid_turn, end_ms, onset in items:
+        if onset is not None:
+            onsets.append(onset)
+        if mid_turn:
+            in_long_turn = True
+            continue
+        if in_long_turn:
+            leads.append(end_ms - min(onsets) if onsets else None)
+        onsets = []
+        in_long_turn = False
+    return leads
 
 
 def main() -> int:
@@ -112,6 +133,17 @@ def main() -> int:
     print(f"  Unclear/suppressed speech: {len(unclear)} (visual marker only, no spoken warning)")
     if args.expected_phrases is not None:
         print(f"  Silent uncaptured misses:  {silent_misses} (total missed: {total_missed})")
+    print()
+
+    leads = long_turn_leads(played, stale, unclear)
+    if leads:
+        early = sum(1 for v in leads if v is not None and v > 0)
+        shown = ", ".join("none played" if v is None else f"{v:+d} ms" for v in leads)
+        print("Longer Turns (English audio starts before the speaker finishes?):")
+        print(f"  Long turns:        {len(leads)} | started during the turn: {early}/{len(leads)}")
+        print(f"  Lead per turn:     {shown}  (turn end minus first English onset)")
+    else:
+        print("Longer Turns: none observed (no mid-turn commits) — this check needs longer turns")
     print()
 
     target_met = median_ms <= args.target_median_ms

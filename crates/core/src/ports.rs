@@ -15,45 +15,37 @@ pub enum CoreError {
     NotListening,
 }
 
-/// Output of one streaming ASR step over a fresh audio frame.
 #[derive(Debug, Clone, Default)]
 pub struct AsrStepOutput {
-    /// Cumulative partial transcript for the current utterance stream.
     pub partial_text: String,
-    /// True if the ASR recognizer signaled an utterance endpoint.
     pub is_endpoint: bool,
-    /// True if VAD currently considers speech active.
     pub vad_speech_active: bool,
-    /// Optional average token confidence in [0.0, 1.0].
     pub confidence: Option<f32>,
-    /// Estimated timestamp (ms, monotonic) of the last recognized word/token if available.
+    /// Best estimate of when the last recognized speech ended (session clock).
     pub last_token_end_ms: Option<i64>,
-    /// RMS loudness in dBFS of the processed audio frame.
     pub rms_db: f32,
+    /// Start time (session clock) of each word in `partial_text`, when the
+    /// recognizer provides timestamps; empty otherwise.
+    pub word_start_ms: Vec<i64>,
 }
 
-/// Streaming Brazilian Portuguese ASR + VAD front-end boundary.
 pub trait StreamingAsr: Send {
     fn accept_audio(&mut self, samples_16k: &[f32], frame_end_ms: i64) -> Result<AsrStepOutput, CoreError>;
     fn reset(&mut self);
 }
 
-/// Offline Portuguese -> English text translator boundary.
 pub trait Translator: Send + Sync {
     fn translate_pt_to_en(&self, pt_text: &str) -> Result<String, CoreError>;
 }
 
-/// Offline English TTS synthesizer boundary.
 pub trait Synthesizer: Send + Sync {
     fn synthesize_en(&self, en_text: &str) -> Result<AudioChunk, CoreError>;
 }
 
-/// Monotonic clock boundary so timing and staleness are 100% deterministic in tests.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
 }
 
-/// System monotonic clock implementation.
 pub struct SystemClock {
     origin: std::time::Instant,
 }
@@ -78,10 +70,6 @@ impl Clock for SystemClock {
     }
 }
 
-/// Headphone audio playback boundary.
-///
-/// Implementations MUST invoke `on_onset(onset_ms)` precisely when the audio samples
-/// begin audible output (i.e. when the first frames enter the audio output buffer / callback).
 pub trait AudioPlayback: Send + Sync {
     fn play_blocking(
         &self,
@@ -90,21 +78,17 @@ pub trait AudioPlayback: Send + Sync {
         on_onset: Box<dyn FnOnce(i64) + Send>,
     ) -> Result<(), CoreError>;
 
-    /// Immediately halt current playback and discard any queued audio.
     fn stop_and_flush(&self);
 }
 
-/// Numeric-only telemetry sink. Never receives speech audio or transcript text.
 pub trait MetricsSink: Send + Sync {
     fn record(&self, event: MetricsEvent);
 }
 
-/// UI / platform observer for state changes and aligned captions.
 pub trait UiSink: Send + Sync {
     fn emit(&self, event: UiEvent);
 }
 
-/// No-op sinks useful for tests or headless benchmarks.
 pub struct NullMetricsSink;
 impl MetricsSink for NullMetricsSink {
     fn record(&self, _event: MetricsEvent) {}
