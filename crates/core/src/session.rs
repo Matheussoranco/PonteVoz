@@ -11,17 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-/// End-to-end live translation session orchestrator.
-///
-/// Architecture:
-/// - Caller feeds 16 kHz mono PCM frames via `push_audio_frame` while session is `Listening`.
-/// - Streaming ASR + `PhraseCommitter` run immediately on the ingest path so mid-turn phrases
-///   commit without waiting for the speaker to finish.
-/// - Committed phrases flow into a decoupled background worker pipeline:
-///     `Translate (PT -> EN)` -> `Synthesize (EN TTS)` -> `PlaybackScheduler (staleness + onset alignment)`
-///   so audio capture and streaming ASR never stall while TTS or headphone playback runs!
-/// - `stop()` increments the session generation, halts playback immediately, drains/cancels
-///   in-flight workers, and wipes all in-memory captions and scrollback.
 pub struct LiveSession {
     config: SessionConfig,
     asr: Mutex<Box<dyn StreamingAsr>>,
@@ -88,8 +77,6 @@ impl LiveSession {
         }
     }
 
-    /// Starts a fresh listening session. Idempotent if already listening (so Android
-    /// lock/unlock lifecycle events never duplicate or restart the pipeline).
     pub fn start(&self) -> u64 {
         let mut active_guard = self.active.lock().unwrap();
         if let Some(existing) = active_guard.as_ref() {
@@ -152,9 +139,6 @@ impl LiveSession {
                             continue;
                         }
 
-                        // Early staleness short-circuit: if already overdue before TTS even starts,
-                        // skip spending CPU on TTS and send an empty AudioChunk straight to scheduler
-                        // so the stale caption is still retained in scrollback order!
                         let age_before_tts = mt_done_ms - phrase.source_phrase_end_ms;
                         let (audio, tts_done_ms) = if age_before_tts > stale_cutoff_ms {
                             (
@@ -236,8 +220,6 @@ impl LiveSession {
         session_id
     }
 
-    /// Feeds one 16 kHz mono PCM frame into the active listening session.
-    /// `frame_end_ms` is the monotonic timestamp (ms) of the end of this audio frame.
     pub fn push_audio_frame(
         &self,
         samples_16k: &[f32],
@@ -283,8 +265,6 @@ impl LiveSession {
         Ok(())
     }
 
-    /// Drains all in-flight translation/TTS/playback work without wiping scrollback.
-    /// Primarily useful for deterministic WAV-seam benchmarks before calling `stop()`.
     pub fn flush_workers(&self) {
         let handles = {
             let mut active_guard = self.active.lock().unwrap();
@@ -302,11 +282,6 @@ impl LiveSession {
         }
     }
 
-    /// Explicitly stops the session:
-    /// - Stops capture and playback immediately.
-    /// - Discards any queued audio and cancels in-flight workers.
-    /// - Wipes all in-memory captions and scrollback.
-    /// - Leaves zero recordings or transcripts persisted.
     pub fn stop(&self) -> Option<SessionCounters> {
         let mut act = {
             let mut active_guard = self.active.lock().unwrap();

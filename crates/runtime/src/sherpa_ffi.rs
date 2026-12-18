@@ -28,6 +28,7 @@ unsafe extern "C" {
         model_type: *const c_char,
         num_threads: i32,
         provider: *const c_char,
+        decoding_method: *const c_char,
         enable_endpoint: i32,
         rule1_min_trailing_silence: f32,
         rule2_min_trailing_silence: f32,
@@ -49,6 +50,13 @@ unsafe extern "C" {
         out_last_ts_sec: *mut f32,
         out_has_ts: *mut i32,
     ) -> i32;
+    pub fn lt_asr_get_word_starts(h: *mut LtAsrHandle, out_secs: *mut f32, cap: i32) -> i32;
+    pub fn lt_asr_finish_utterance(
+        h: *mut LtAsrHandle,
+        tail_padding_samples: i32,
+        out_utf8: *mut c_char,
+        out_cap: i32,
+    ) -> i32;
     pub fn lt_asr_reset(h: *mut LtAsrHandle);
     pub fn lt_asr_destroy(h: *mut LtAsrHandle);
 
@@ -64,6 +72,7 @@ unsafe extern "C" {
     ) -> *mut LtVadHandle;
     pub fn lt_vad_accept_and_detected(h: *mut LtVadHandle, samples: *const f32, n: i32) -> i32;
     pub fn lt_vad_reset(h: *mut LtVadHandle);
+    pub fn lt_vad_take_trailing_samples(h: *mut LtVadHandle) -> i64;
     pub fn lt_vad_destroy(h: *mut LtVadHandle);
 
     pub fn lt_denoiser_create(

@@ -2,12 +2,9 @@ use crate::ports::AsrStepOutput;
 use crate::types::{CommittedPhrase, SessionConfig, UnclearReasonCode};
 use crate::unclear::{ClarityVerdict, assess_phrase_clarity, should_mark_unrecognized_speech};
 
-/// Output produced by feeding one streaming ASR step into the phrase committer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChunkerOutput {
-    /// A committed Portuguese phrase ready to translate and speak.
     CommitPhrase(CommittedPhrase),
-    /// An unintelligible speech segment that should produce a brief visual marker (never spoken).
     UnclearSegment {
         seq_id: u64,
         segment_end_ms: i64,
@@ -17,14 +14,6 @@ pub enum ChunkerOutput {
     },
 }
 
-/// Converts incremental streaming ASR transcripts + VAD into committed short phrases.
-///
-/// Key invariants:
-/// - Never emits provisional/flickering captions.
-/// - Commits short stable clauses during long Portuguese turns while the speaker is still talking.
-/// - Avoids splitting mid-turn right after a dangling Portuguese article/preposition.
-/// - Never duplicates or revises words that have already been committed.
-/// - Detects unclear speech segments and emits `UnclearSegment` without guessing.
 pub struct PhraseCommitter {
     config: SessionConfig,
     next_seq_id: u64,
@@ -67,7 +56,6 @@ impl PhraseCommitter {
         id
     }
 
-    /// Process one streaming ASR + VAD update at monotonic timestamp `now_ms`.
     pub fn on_asr_step(&mut self, step: &AsrStepOutput, now_ms: i64) -> Vec<ChunkerOutput> {
         let mut out = Vec::new();
 
@@ -108,14 +96,12 @@ impl PhraseCommitter {
             .len()
             .saturating_sub(self.committed_word_count);
 
-        // 1) Mid-turn commit while speaker is still talking (longer turns).
         if !step.is_endpoint && pending_count >= self.config.min_mid_turn_words {
             if let Some(commit_end_idx) = self.find_mid_turn_split_index() {
                 self.emit_slice(commit_end_idx, step, now_ms, true, &mut out);
             }
         }
 
-        // 2) Short pause commit (VAD silence >= pause_commit_ms) even before full ASR endpoint.
         let silence_ms = self
             .last_speech_ms
             .map(|t| now_ms.saturating_sub(t))
@@ -124,7 +110,6 @@ impl PhraseCommitter {
             && self.speech_start_ms.is_some()
             && silence_ms >= self.config.pause_commit_ms;
 
-        // 3) Full ASR endpoint or VAD pause closure.
         if step.is_endpoint || pause_triggered {
             if self.prev_words.len() > self.committed_word_count {
                 let end_idx = self.prev_words.len();
@@ -181,53 +166,71 @@ impl PhraseCommitter {
         if total <= start + 1 {
             return None;
         }
-        // Leave the newest trailing word uncommitted mid-turn so streaming ASR can finish it.
         let safe_limit = total.saturating_sub(1);
-
-        // Prefer committing right after a clause/sentence punctuation mark if stable.
-        for idx in (start + self.config.min_mid_turn_words - 1)..safe_limit {
-            let w = &self.prev_words[idx];
-            let has_clause_punct = w.ends_with(',')
-                || w.ends_with('.')
-                || w.ends_with('?')
-                || w.ends_with('!')
-                || w.ends_with(';');
-            let is_stable =
-                self.word_stability.get(idx).copied().unwrap_or(0) >= self.config.stability_updates;
-            if has_clause_punct && is_stable {
-                return Some(idx + 1);
-            }
-        }
 
         let mut stable_end = start;
         while stable_end < safe_limit
-            && self.word_stability.get(stable_end).copied().unwrap_or(0)
-                >= self.config.stability_updates
+            && self.word_stability[stable_end] >= self.config.stability_updates
         {
             stable_end += 1;
         }
 
-        let candidate_end = if stable_end.saturating_sub(start) >= self.config.min_mid_turn_words {
-            Some(stable_end)
-        } else if total.saturating_sub(start) >= self.config.max_mid_turn_words {
-            Some(safe_limit)
-        } else {
-            None
-        }?;
+        let max_end = start + self.config.max_mid_turn_words;
+        let min_words = self.config.min_mid_turn_words.max(1);
+        for idx in (start + min_words - 1)..stable_end.min(max_end) {
+            if self.prev_words[idx].ends_with([',', '.', '?', '!', ';', ':']) {
+                return Some(idx + 1);
+            }
+            if idx + 1 < stable_end
+                && !is_pt_dangling_word(&self.prev_words[idx])
+                && matches!(
+                    self.prev_words[idx + 1].to_lowercase().as_str(),
+                    "porque" | "mas" | "porém" | "embora"
+                )
+            {
+                return Some(idx + 1);
+            }
+        }
 
-        // Avoid ending a mid-turn chunk on a dangling Portuguese preposition/article/conjunction.
-        let mut adjusted = candidate_end;
-        while adjusted > start + self.config.min_mid_turn_words.saturating_sub(1)
-            && is_pt_dangling_word(&self.prev_words[adjusted - 1])
+        if stable_end < max_end || max_end <= start {
+            return None;
+        }
+
+        let min_cut = start + min_words;
+        if min_cut > max_end {
+            return None;
+        }
+        let is_good_cut = |cut: usize| {
+            !is_pt_dangling_word(&self.prev_words[cut - 1])
+                && !is_pt_complement_linker(&self.prev_words[cut])
+        };
+
+        // Forced cut: best is just before a clause-opening conjunction, so each
+        // half translates as a clause of its own.
+        if let Some(cut) = (min_cut..=max_end)
+            .rev()
+            .find(|&cut| is_pt_clause_opener(&self.prev_words[cut]) && is_good_cut(cut))
         {
-            adjusted -= 1;
+            return Some(cut);
         }
 
-        if adjusted.saturating_sub(start) >= self.config.min_mid_turn_words.saturating_sub(1) {
-            Some(adjusted)
-        } else {
-            None
+        // Keep "noun de X" complements together by absorbing them, if already stable.
+        let mut cut = max_end;
+        while is_pt_complement_linker(&self.prev_words[cut])
+            && cut + 2 <= stable_end
+            && cut + 2 <= max_end + MAX_COMPLEMENT_EXTENSION
+        {
+            cut += 2;
         }
+        if is_good_cut(cut) {
+            return Some(cut);
+        }
+
+        let mut cut = max_end;
+        while cut > min_cut && !is_good_cut(cut) {
+            cut -= 1;
+        }
+        is_good_cut(cut).then_some(cut)
     }
 
     fn emit_slice(
@@ -241,9 +244,17 @@ impl PhraseCommitter {
         let slice = &self.prev_words[self.committed_word_count..end_idx];
         let phrase_text = slice.join(" ");
         let phrase_end_ms = if mid_turn {
-            end_idx
-                .checked_sub(1)
-                .and_then(|i| self.word_seen_ms.get(i).copied())
+            // The phrase ends where the next word starts. Without timestamps, fall
+            // back to when its last word first appeared (later than the true end).
+            let next_word_start = (step.word_start_ms.len() == self.prev_words.len())
+                .then(|| step.word_start_ms.get(end_idx).copied())
+                .flatten();
+            next_word_start
+                .or_else(|| {
+                    end_idx
+                        .checked_sub(1)
+                        .and_then(|i| self.word_seen_ms.get(i).copied())
+                })
                 .unwrap_or(now_ms)
         } else {
             step.last_token_end_ms
@@ -296,10 +307,37 @@ impl PhraseCommitter {
     }
 }
 
+const MAX_COMPLEMENT_EXTENSION: usize = 4;
+
+fn clean_word(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphabetic())
+        .to_lowercase()
+}
+
+fn is_pt_clause_opener(word: &str) -> bool {
+    matches!(
+        clean_word(word).as_str(),
+        "e" | "ou"
+            | "mas"
+            | "porque"
+            | "pois"
+            | "porém"
+            | "embora"
+            | "então"
+            | "quando"
+            | "enquanto"
+    )
+}
+
+fn is_pt_complement_linker(word: &str) -> bool {
+    matches!(
+        clean_word(word).as_str(),
+        "de" | "do" | "da" | "dos" | "das"
+    )
+}
+
 fn is_pt_dangling_word(word: &str) -> bool {
-    let clean = word
-        .trim_matches(|c: char| !c.is_alphabetic())
-        .to_lowercase();
+    let clean = clean_word(word);
     matches!(
         clean.as_str(),
         "o" | "a"
@@ -325,6 +363,7 @@ fn is_pt_dangling_word(word: &str) -> bool {
             | "por"
             | "pelo"
             | "pela"
+            | "sobre"
             | "com"
             | "que"
             | "e"
@@ -348,6 +387,7 @@ mod tests {
             confidence: Some(0.9),
             last_token_end_ms: None,
             rms_db,
+            word_start_ms: Vec::new(),
         }
     }
 
@@ -355,15 +395,11 @@ mod tests {
     fn commits_mid_turn_without_waiting_for_endpoint_and_avoids_dangling_articles() {
         let mut cfg = SessionConfig::default();
         cfg.stability_updates = 2;
+        cfg.max_mid_turn_words = 7;
         let mut committer = PhraseCommitter::new(cfg);
 
         let o1 = committer.on_asr_step(
-            &step(
-                "então a gente precisa conversar sobre o",
-                true,
-                false,
-                -18.0,
-            ),
+            &step("então a gente precisa conversar sobre", true, false, -18.0),
             1000,
         );
         assert!(
@@ -380,10 +416,20 @@ mod tests {
             ),
             1200,
         );
-        assert_eq!(o2.len(), 1);
-        match &o2[0] {
+        assert!(o2.is_empty(), "new words must stabilize before committing");
+        let stable = committer.on_asr_step(
+            &step(
+                "então a gente precisa conversar sobre o projeto amanhã",
+                true,
+                false,
+                -18.0,
+            ),
+            1280,
+        );
+        assert_eq!(stable.len(), 1);
+        match &stable[0] {
             ChunkerOutput::CommitPhrase(p) => {
-                assert_eq!(p.source_pt, "então a gente precisa conversar sobre");
+                assert_eq!(p.source_pt, "então a gente precisa conversar");
                 assert!(p.mid_turn);
             }
             other => panic!("expected CommitPhrase, got {other:?}"),
@@ -401,11 +447,89 @@ mod tests {
         assert_eq!(o3.len(), 1);
         match &o3[0] {
             ChunkerOutput::CommitPhrase(p) => {
-                assert_eq!(p.source_pt, "o projeto amanhã cedo");
+                assert_eq!(p.source_pt, "sobre o projeto amanhã cedo");
                 assert!(!p.mid_turn);
             }
             other => panic!("expected CommitPhrase, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn keeps_unpunctuated_clause_intact_until_a_stable_boundary() {
+        let mut committer = PhraseCommitter::new(SessionConfig::default());
+        let first_clause = "a gente precisa decidir o cronograma do projeto";
+        for timestamp in [1000, 1080] {
+            assert!(
+                committer
+                    .on_asr_step(&step(first_clause, true, false, -18.0), timestamp)
+                    .is_empty()
+            );
+        }
+
+        let continued = format!("{first_clause} porque o cliente pediu");
+        assert!(
+            committer
+                .on_asr_step(&step(&continued, true, false, -18.0), 1160)
+                .is_empty()
+        );
+        let out = committer.on_asr_step(&step(&continued, true, false, -18.0), 1240);
+        assert!(matches!(
+            out.as_slice(),
+            [ChunkerOutput::CommitPhrase(phrase)] if phrase.mid_turn && phrase.source_pt == first_clause
+        ));
+    }
+
+    fn forced_mid_turn_commit(text: &str) -> String {
+        let mut committer = PhraseCommitter::new(SessionConfig::default());
+        let mut out = Vec::new();
+        for timestamp in [1000, 1080, 1160] {
+            out.extend(committer.on_asr_step(&step(text, true, false, -18.0), timestamp));
+        }
+        match out.as_slice() {
+            [ChunkerOutput::CommitPhrase(p)] if p.mid_turn => p.source_pt.clone(),
+            other => panic!("expected one mid-turn commit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mid_turn_phrase_ends_where_the_next_word_starts_not_when_text_arrived() {
+        let text = "porque o cliente pediu uma atualização ainda esta semana e o time de design já terminou as telas";
+        let words = text.split_whitespace().count() as i64;
+        let mut committer = PhraseCommitter::new(SessionConfig::default());
+        let mut out = Vec::new();
+        for timestamp in [5000, 5080, 5160] {
+            let mut s = step(text, true, false, -18.0);
+            // Recognizer timestamps: word i started at 1000 + 250*i ms, long before
+            // the text reached the committer at ~5000 ms.
+            s.word_start_ms = (0..words).map(|i| 1000 + 250 * i).collect();
+            out.extend(committer.on_asr_step(&s, timestamp));
+        }
+        let [ChunkerOutput::CommitPhrase(p)] = out.as_slice() else {
+            panic!("expected one mid-turn commit, got {out:?}");
+        };
+        assert_eq!(p.source_pt, "porque o cliente pediu uma atualização ainda esta semana");
+        // "e" (word index 9) starts at 1000 + 250*9.
+        assert_eq!(p.source_phrase_end_ms, 3250);
+    }
+
+    #[test]
+    fn forced_split_of_long_clause_prefers_cutting_before_a_conjunction() {
+        assert_eq!(
+            forced_mid_turn_commit(
+                "porque o cliente pediu uma atualização ainda esta semana e o time de design já terminou as telas"
+            ),
+            "porque o cliente pediu uma atualização ainda esta semana"
+        );
+    }
+
+    #[test]
+    fn forced_split_never_separates_a_noun_from_its_de_complement() {
+        assert_eq!(
+            forced_mid_turn_commit(
+                "a gente revisou ontem à noite todo o material novo do time de design inteiro hoje cedo"
+            ),
+            "a gente revisou ontem à noite todo o material novo do time de design"
+        );
     }
 
     #[test]

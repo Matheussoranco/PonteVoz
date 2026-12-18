@@ -50,7 +50,6 @@ const DIRECT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Downloads and unpacks all required offline models into `models_dir` without requiring Python.
 pub fn download_all_models<F>(models_dir: &Path, mut on_progress: F) -> Result<()>
 where
     F: FnMut(String, f32),

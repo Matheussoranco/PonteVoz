@@ -10,10 +10,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/**
- * Manages one-time offline model setup in app-private storage (`filesDir/models`).
- * Model artifacts are clearly separated from session data (which is never persisted).
- */
 object ModelManager {
     private const val SUPERTONIC_STEM = "sherpa-onnx-supertonic-tts-int8-2026-03-06"
     private const val SUPERTONIC_TAR_URL =

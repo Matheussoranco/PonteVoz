@@ -1,9 +1,9 @@
 use crate::model_store::ModelBundle;
 use crate::sherpa_ffi::{
     c_buf_to_string, lt_asr_accept_waveform, lt_asr_create_transducer, lt_asr_decode_ready,
-    lt_asr_destroy, lt_asr_get_result, lt_asr_reset, lt_asr_set_stream_option, lt_denoiser_create,
+    lt_asr_destroy, lt_asr_finish_utterance, lt_asr_get_result, lt_asr_get_word_starts, lt_asr_reset, lt_asr_set_stream_option, lt_denoiser_create,
     lt_denoiser_destroy, lt_denoiser_reset, lt_denoiser_run, lt_vad_accept_and_detected,
-    lt_vad_create, lt_vad_destroy, lt_vad_reset, opt_cstr_ptr, path_to_cstring, take_float_buf,
+    lt_vad_create, lt_vad_destroy, lt_vad_reset, lt_vad_take_trailing_samples, opt_cstr_ptr, path_to_cstring, take_float_buf,
     LtAsrHandle, LtDenoiserHandle, LtVadHandle,
 };
 use anyhow::{bail, Result};
@@ -11,41 +11,56 @@ use live_translator_core::unclear::compute_rms_db;
 use live_translator_core::{AsrStepOutput, CoreError, StreamingAsr};
 use std::ffi::CString;
 
-/// Runtime configuration for the streaming Brazilian Portuguese ASR front-end.
 #[derive(Debug, Clone)]
 pub struct AsrRuntimeConfig {
     pub num_threads: i32,
+    /// "modified_beam_search" fixes greedy errors (e.g. "Bom dia" → "Bom dial")
+    /// for a modest CPU cost; "greedy_search" is the fallback for very slow CPUs.
+    pub decoding_method: String,
     pub enable_denoiser: bool,
     pub vad_threshold: f32,
+    /// Silence (s) before VAD ends a speech segment, which flushes and commits the
+    /// utterance. Too short splits phrases at natural mid-sentence hesitations.
+    pub vad_min_silence_s: f32,
     pub rule1_min_trailing_silence: f32,
     pub rule2_min_trailing_silence: f32,
     pub rule3_min_utterance_length: f32,
+    /// Silence fed to the recognizer when VAD detects a pause, so the final
+    /// (partially buffered) encoder chunk is decoded before the phrase is committed.
+    pub pause_flush_padding_ms: u32,
 }
 
 impl Default for AsrRuntimeConfig {
     fn default() -> Self {
         Self {
             num_threads: 2,
+            decoding_method: "modified_beam_search".to_string(),
             enable_denoiser: false,
             vad_threshold: 0.45,
-            rule1_min_trailing_silence: 1.6,
-            rule2_min_trailing_silence: 0.7,
-            rule3_min_utterance_length: 12.0,
+            vad_min_silence_s: 0.5,
+            // Pauses are handled by the VAD flush, which sees the audio in real time.
+            // sherpa's silence rules judge the lagged decoder view and cut mid-word
+            // (e.g. "Pe" | "rfeito"), so they are effectively disabled; rule3 only
+            // caps runaway utterances.
+            rule1_min_trailing_silence: 30.0,
+            rule2_min_trailing_silence: 30.0,
+            rule3_min_utterance_length: 20.0,
+            pause_flush_padding_ms: 1000,
         }
     }
 }
 
-/// Real streaming PT-BR ASR combining optional GTCRN speech enhancement + Silero VAD +
-/// `sherpa-onnx` streaming transducer (Kroko Zipformer2 or Nemotron 3.5 FastConformer).
 pub struct SherpaStreamingAsr {
     asr: *mut LtAsrHandle,
     vad: *mut LtVadHandle,
     denoiser: *mut LtDenoiserHandle,
     stream_language: Option<CString>,
     utterance_origin_ms: Option<i64>,
+    pause_flush_padding_samples: i32,
+    vad_min_silence_ms: i64,
+    vad_was_active: bool,
 }
 
-// Safety: handles are exclusively owned by `SherpaStreamingAsr` and guarded by a Mutex in LiveSession.
 unsafe impl Send for SherpaStreamingAsr {}
 
 impl SherpaStreamingAsr {
@@ -67,6 +82,7 @@ impl SherpaStreamingAsr {
             .map(CString::new)
             .transpose()?;
         let provider = CString::new("cpu")?;
+        let decoding_method = CString::new(cfg.decoding_method.as_str())?;
 
         let asr = unsafe {
             lt_asr_create_transducer(
@@ -77,6 +93,7 @@ impl SherpaStreamingAsr {
                 opt_cstr_ptr(&model_type),
                 cfg.num_threads,
                 provider.as_ptr(),
+                decoding_method.as_ptr(),
                 1,
                 cfg.rule1_min_trailing_silence,
                 cfg.rule2_min_trailing_silence,
@@ -100,7 +117,7 @@ impl SherpaStreamingAsr {
             lt_vad_create(
                 vad_path.as_ptr(),
                 cfg.vad_threshold,
-                0.35,
+                cfg.vad_min_silence_s,
                 0.20,
                 512,
                 16000,
@@ -137,6 +154,9 @@ impl SherpaStreamingAsr {
             denoiser,
             stream_language,
             utterance_origin_ms: None,
+            pause_flush_padding_samples: (cfg.pause_flush_padding_ms as i32) * 16,
+            vad_min_silence_ms: (cfg.vad_min_silence_s * 1000.0).round() as i64,
+            vad_was_active: false,
         })
     }
 }
@@ -158,7 +178,6 @@ impl StreamingAsr for SherpaStreamingAsr {
             self.utterance_origin_ms = Some(frame_start_ms);
         }
 
-        // Optional GTCRN online speech enhancement for busy-café noise suppression.
         let denoised_buf: Vec<f32>;
         let feed: &[f32] = if !self.denoiser.is_null() {
             let mut out_n: i32 = 0;
@@ -174,11 +193,7 @@ impl StreamingAsr for SherpaStreamingAsr {
                 )
             };
             denoised_buf = unsafe { take_float_buf(ptr, out_n) };
-            if denoised_buf.is_empty() {
-                samples_16k
-            } else {
-                &denoised_buf
-            }
+            &denoised_buf
         } else {
             samples_16k
         };
@@ -186,9 +201,26 @@ impl StreamingAsr for SherpaStreamingAsr {
         let vad_active =
             unsafe { lt_vad_accept_and_detected(self.vad, feed.as_ptr(), feed.len() as i32) } != 0;
 
-        unsafe {
-            lt_asr_accept_waveform(self.asr, 16000, feed.as_ptr(), feed.len() as i32);
-            lt_asr_decode_ready(self.asr);
+        if !feed.is_empty() {
+            unsafe {
+                lt_asr_accept_waveform(self.asr, 16000, feed.as_ptr(), feed.len() as i32);
+                lt_asr_decode_ready(self.asr);
+            }
+        }
+
+        // VAD reports a pause only after min_silence has elapsed; take the real
+        // speech end from the finished segment so latency is measured honestly.
+        let trailing_samples = unsafe { lt_vad_take_trailing_samples(self.vad) };
+        let pause_started = self.vad_was_active && !vad_active;
+        self.vad_was_active = vad_active;
+        if pause_started {
+            let max_trailing = (self.vad_min_silence_ms + 1000) * 16;
+            let speech_end_ms = if (0..=max_trailing).contains(&trailing_samples) {
+                frame_end_ms - trailing_samples / 16
+            } else {
+                frame_end_ms - self.vad_min_silence_ms
+            };
+            return self.finish_utterance(vad_active, raw_rms_db, speech_end_ms);
         }
 
         let mut text_buf = vec![0u8; 4096];
@@ -217,13 +249,11 @@ impl StreamingAsr for SherpaStreamingAsr {
             None
         };
 
+        let word_start_ms = self.word_start_times(&partial_text);
+
         if is_endpoint != 0 {
             self.utterance_origin_ms = None;
-            if let Some(lang) = &self.stream_language {
-                if let Ok(key) = CString::new("language") {
-                    unsafe { lt_asr_set_stream_option(self.asr, key.as_ptr(), lang.as_ptr()) };
-                }
-            }
+            self.apply_stream_language();
         }
 
         Ok(AsrStepOutput {
@@ -233,11 +263,13 @@ impl StreamingAsr for SherpaStreamingAsr {
             confidence: None,
             last_token_end_ms,
             rms_db: raw_rms_db,
+            word_start_ms,
         })
     }
 
     fn reset(&mut self) {
         self.utterance_origin_ms = None;
+        self.vad_was_active = false;
         unsafe {
             lt_asr_reset(self.asr);
             lt_vad_reset(self.vad);
@@ -245,11 +277,69 @@ impl StreamingAsr for SherpaStreamingAsr {
                 lt_denoiser_reset(self.denoiser);
             }
         }
+        self.apply_stream_language();
+    }
+}
+
+impl SherpaStreamingAsr {
+    fn apply_stream_language(&self) {
         if let Some(lang) = &self.stream_language {
             if let Ok(key) = CString::new("language") {
                 unsafe { lt_asr_set_stream_option(self.asr, key.as_ptr(), lang.as_ptr()) };
             }
         }
+    }
+
+    /// Per-word start times on the session clock, or empty when the recognizer's
+    /// tokens can't be matched to the words of `text`.
+    fn word_start_times(&self, text: &str) -> Vec<i64> {
+        let word_count = text.split_whitespace().count();
+        let Some(origin) = self.utterance_origin_ms else {
+            return Vec::new();
+        };
+        if word_count == 0 {
+            return Vec::new();
+        }
+        let mut secs = vec![0f32; word_count + 8];
+        let n = unsafe { lt_asr_get_word_starts(self.asr, secs.as_mut_ptr(), secs.len() as i32) };
+        if n as usize != word_count {
+            return Vec::new();
+        }
+        secs[..word_count]
+            .iter()
+            .map(|s| origin + (s * 1000.0).round() as i64)
+            .collect()
+    }
+
+    fn finish_utterance(
+        &mut self,
+        vad_active: bool,
+        rms_db: f32,
+        speech_end_ms: i64,
+    ) -> Result<AsrStepOutput, CoreError> {
+        let mut text_buf = vec![0u8; 4096];
+        let len = unsafe {
+            lt_asr_finish_utterance(
+                self.asr,
+                self.pause_flush_padding_samples,
+                text_buf.as_mut_ptr() as *mut std::ffi::c_char,
+                text_buf.len() as i32,
+            )
+        };
+        if len < 0 {
+            return Err(CoreError::Asr("lt_asr_finish_utterance failed".to_string()));
+        }
+        self.utterance_origin_ms = None;
+        self.apply_stream_language();
+        Ok(AsrStepOutput {
+            partial_text: c_buf_to_string(&text_buf).trim().to_string(),
+            is_endpoint: true,
+            vad_speech_active: vad_active,
+            confidence: None,
+            last_token_end_ms: Some(speech_end_ms),
+            rms_db,
+            word_start_ms: Vec::new(),
+        })
     }
 }
 

@@ -167,7 +167,7 @@ impl PonteVozApp {
             download_state: Arc::new(Mutex::new(DownloadState::default())),
             cafe_mode_denoiser: false,
             stale_cutoff_ms: 2500,
-            threads: 4,
+            threads: 2,
             metrics_path_input: String::new(),
             show_telemetry: true,
             ui_state,
@@ -233,7 +233,6 @@ impl PonteVozApp {
         self.ui_state.lock().unwrap().error_banner = None;
 
         let res = (|| -> anyhow::Result<(Arc<LiveSession>, CpalMicCapture)> {
-            // Optional numeric-only telemetry output file (never writes speech or text).
             {
                 let mut f_guard = self.sink.metrics_file.lock().unwrap();
                 let trimmed = self.metrics_path_input.trim();
@@ -299,10 +298,13 @@ impl PonteVozApp {
             session.start();
 
             let sess_mic = Arc::clone(&session);
-            let clk_mic = Arc::clone(&self.clock);
-            let mic = CpalMicCapture::start(move |frame_16k| {
-                let now = clk_mic.now_ms();
-                let _ = sess_mic.push_audio_frame(frame_16k, now);
+            let mic = CpalMicCapture::start(self.clock.clone(), move |frame, end_ms| {
+                if let Err(err) = sess_mic.push_audio_frame(frame, end_ms) {
+                    tracing::warn!("microphone frame processing failed: {err}");
+                }
+            });
+            let mic = mic.inspect_err(|_| {
+                session.stop();
             })?;
 
             Ok((session, mic))
@@ -321,7 +323,6 @@ impl PonteVozApp {
     }
 
     fn stop_session(&mut self) {
-        // Drop mic stream first so capture halts immediately.
         self.active_mic = None;
         if let Some(session) = self.active_session.take() {
             session.stop();
@@ -526,7 +527,6 @@ impl eframe::App for PonteVozApp {
                 ui.add_space(10.0);
             }
 
-            // Current aligned caption panel (shown strictly when headphone audio starts).
             egui::Frame::group(ui.style())
                 .inner_margin(16.0)
                 .show(ui, |ui| {
@@ -615,7 +615,6 @@ fn default_models_dir() -> PathBuf {
     if let Some(arg) = std::env::args().nth(1) {
         return PathBuf::from(arg);
     }
-    // 1) Portable folder: `models/` right next to PonteVoz.exe (if already present or writable).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let beside_exe = exe_dir.join("models");
@@ -628,7 +627,6 @@ fn default_models_dir() -> PathBuf {
             }
         }
     }
-    // 2) Fallback to LocalAppData on Windows or local ./models.
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(local_app_data).join("PonteVoz").join("models");
     }

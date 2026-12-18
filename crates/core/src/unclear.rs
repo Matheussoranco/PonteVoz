@@ -1,14 +1,11 @@
 use crate::types::{SessionConfig, UnclearReasonCode};
 
-/// Verdict from checking whether a speech segment or phrase is reliable enough to translate & voice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClarityVerdict {
     Usable,
     Unclear(UnclearReasonCode),
 }
 
-/// Evaluates whether a recognized Portuguese phrase or completed speech segment is usable
-/// or should be suppressed with a brief visual marker ("Couldn't hear clearly").
 pub fn assess_phrase_clarity(
     pt_text: &str,
     rms_db: f32,
@@ -37,8 +34,6 @@ pub fn assess_phrase_clarity(
     ClarityVerdict::Usable
 }
 
-/// Checks if a completed VAD speech segment yielded zero committed words (e.g. muffled speech,
-/// heavy café overlap, or garbled noise) and warrants a brief visual unclear marker.
 pub fn should_mark_unrecognized_speech(
     speech_duration_ms: i64,
     had_committed_phrase_in_segment: bool,
@@ -47,7 +42,6 @@ pub fn should_mark_unrecognized_speech(
     !had_committed_phrase_in_segment && speech_duration_ms >= config.min_unclear_speech_ms
 }
 
-/// Filters out single-character punctuation/filler glitches or repeated-character ASR hallucinations.
 fn is_non_lexical_noise(text: &str) -> bool {
     let alpha_count = text.chars().filter(|c| c.is_alphabetic()).count();
     if alpha_count < 2 {
@@ -68,7 +62,6 @@ fn is_non_lexical_noise(text: &str) -> bool {
     false
 }
 
-/// Computes RMS loudness in dBFS for a PCM float32 slice in [-1.0, 1.0].
 pub fn compute_rms_db(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return -96.0;

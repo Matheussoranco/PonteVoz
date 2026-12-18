@@ -1,10 +1,5 @@
 package com.livetranslator
 
-/**
- * JNI bridge to the shared Rust + C++ core (`liblive_translator_runtime.so`).
- * All streaming ASR, mid-turn phrase commitment, staleness skipping, unclear speech gating,
- * PT->EN translation, and EN TTS run inside the shared native library.
- */
 object NativeBridge {
     init {
         System.loadLibrary("onnxruntime")
@@ -38,7 +33,8 @@ object NativeBridge {
     ): Long
 
     external fun nativeStart(handle: Long): Long
-    external fun nativePushAudio(handle: Long, pcm16k: FloatArray): Int
+    /** [frameAgeMs]: how long ago the last sample of [pcm16k] was captured. */
+    external fun nativePushAudio(handle: Long, pcm16k: FloatArray, frameAgeMs: Long): Int
     external fun nativeNowMs(handle: Long): Long
     external fun nativeNotifyOnset(onsetPtr: Long, actualOnsetMs: Long)
     external fun nativeDropOnset(onsetPtr: Long)

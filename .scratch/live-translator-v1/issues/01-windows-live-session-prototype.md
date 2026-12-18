@@ -9,3 +9,5 @@
 - [ ] With models prepared and networking disabled, a microphone captures live speech and a connected headphone or earbud plays the English translation; committed English captions appear when their audio starts.
 - [ ] Start and stop a session. Instrument short source-phrase end and actual audible English playback onset without persisting session audio or text.
 - [ ] Record the test device and a repeatable demo procedure; do not claim the V1 timing target from this smoke test.
+
+**GitHub issue:** https://github.com/Matheussoranco/PonteVoz/issues/1

@@ -7,7 +7,6 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
 
-    // Allow overriding sherpa-onnx root directory via environment variable for CI/cross-builds.
     let sherpa_dir = if let Ok(explicit) = env::var("SHERPA_ONNX_DIR") {
         PathBuf::from(explicit)
     } else {
@@ -57,7 +56,6 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=onnxruntime");
 
     if target_os == "linux" {
-        // Embed rpath for local dev runs; packaged binaries can also rely on LD_LIBRARY_PATH or $ORIGIN.
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
     }

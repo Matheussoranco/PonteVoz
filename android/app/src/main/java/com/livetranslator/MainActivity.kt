@@ -171,7 +171,6 @@ fun LiveTranslatorScreen() {
                 Text(it, color = Color(0xFFEF5350), fontSize = 13.sp)
             }
 
-            // Current aligned caption box (updated strictly when English headphone audio starts).
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("NOW SPEAKING", fontSize = 11.sp, color = Color.Gray)
