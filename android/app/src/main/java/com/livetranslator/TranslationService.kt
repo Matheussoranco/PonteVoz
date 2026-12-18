@@ -102,8 +102,6 @@ class TranslationService : Service(), NativeBridge.Callback {
     private fun handleStart(enableDenoiser: Boolean, staleCutoffMs: Long) {
         if (engineHandle != 0L) return
 
-        // Started via startForegroundService(): promote before any early exit, or
-        // Android kills the app for not calling startForeground() in time.
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -273,7 +271,6 @@ class TranslationService : Service(), NativeBridge.Callback {
             .setContentText("PT-BR -> EN offline headphone translation active")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
-            // Show the indicator and Stop action on the lock screen too.
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openIntent)

@@ -21,11 +21,8 @@ pub struct AsrStepOutput {
     pub is_endpoint: bool,
     pub vad_speech_active: bool,
     pub confidence: Option<f32>,
-    /// Best estimate of when the last recognized speech ended (session clock).
     pub last_token_end_ms: Option<i64>,
     pub rms_db: f32,
-    /// Start time (session clock) of each word in `partial_text`, when the
-    /// recognizer provides timestamps; empty otherwise.
     pub word_start_ms: Vec<i64>,
 }
 

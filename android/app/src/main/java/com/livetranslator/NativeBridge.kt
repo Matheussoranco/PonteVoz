@@ -33,7 +33,6 @@ object NativeBridge {
     ): Long
 
     external fun nativeStart(handle: Long): Long
-    /** [frameAgeMs]: how long ago the last sample of [pcm16k] was captured. */
     external fun nativePushAudio(handle: Long, pcm16k: FloatArray, frameAgeMs: Long): Int
     external fun nativeNowMs(handle: Long): Long
     external fun nativeNotifyOnset(onsetPtr: Long, actualOnsetMs: Long)

@@ -205,8 +205,6 @@ impl PhraseCommitter {
                 && !is_pt_complement_linker(&self.prev_words[cut])
         };
 
-        // Forced cut: best is just before a clause-opening conjunction, so each
-        // half translates as a clause of its own.
         if let Some(cut) = (min_cut..=max_end)
             .rev()
             .find(|&cut| is_pt_clause_opener(&self.prev_words[cut]) && is_good_cut(cut))
@@ -214,7 +212,6 @@ impl PhraseCommitter {
             return Some(cut);
         }
 
-        // Keep "noun de X" complements together by absorbing them, if already stable.
         let mut cut = max_end;
         while is_pt_complement_linker(&self.prev_words[cut])
             && cut + 2 <= stable_end
@@ -244,8 +241,6 @@ impl PhraseCommitter {
         let slice = &self.prev_words[self.committed_word_count..end_idx];
         let phrase_text = slice.join(" ");
         let phrase_end_ms = if mid_turn {
-            // The phrase ends where the next word starts. Without timestamps, fall
-            // back to when its last word first appeared (later than the true end).
             let next_word_start = (step.word_start_ms.len() == self.prev_words.len())
                 .then(|| step.word_start_ms.get(end_idx).copied())
                 .flatten();
@@ -499,8 +494,6 @@ mod tests {
         let mut out = Vec::new();
         for timestamp in [5000, 5080, 5160] {
             let mut s = step(text, true, false, -18.0);
-            // Recognizer timestamps: word i started at 1000 + 250*i ms, long before
-            // the text reached the committer at ~5000 ms.
             s.word_start_ms = (0..words).map(|i| 1000 + 250 * i).collect();
             out.extend(committer.on_asr_step(&s, timestamp));
         }
@@ -508,7 +501,6 @@ mod tests {
             panic!("expected one mid-turn commit, got {out:?}");
         };
         assert_eq!(p.source_pt, "porque o cliente pediu uma atualização ainda esta semana");
-        // "e" (word index 9) starts at 1000 + 250*9.
         assert_eq!(p.source_phrase_end_ms, 3250);
     }
 

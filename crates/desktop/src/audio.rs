@@ -158,9 +158,6 @@ mod imp {
         }
     }
 
-    /// `device_latency_ms`: how long until the first frame of `out` is audible, as
-    /// predicted by the host. The onset is reported for when the phrase's first
-    /// sample is heard, not when it is handed to the driver.
     fn fill_output<T: Sample + FromSample<f32>>(
         shared: &PlaybackShared,
         out: &mut [T],
@@ -245,9 +242,6 @@ mod imp {
     }
 
     const MIC_FRAME_SAMPLES: usize = 1280;
-    /// ~3 s of 80 ms frames. ASR decodes in bursts (one encoder chunk, or a pause
-    /// flush) while MT/TTS compete for the CPU; dropped frames corrupt recognition,
-    /// so buffer generously and let the stale-audio rule absorb any lag.
     const MIC_QUEUE_FRAMES: usize = 38;
     type MicFrame = ([f32; MIC_FRAME_SAMPLES], i64);
 
@@ -420,9 +414,6 @@ mod imp {
             }
         }
 
-        /// `capture_lag_ms`: how long before this callback the first frame of `data`
-        /// was captured, if the host reports it. Without it, the last frame is
-        /// assumed to have been captured just now.
         fn push<T: Copy>(
             &mut self,
             data: &[T],
@@ -506,12 +497,9 @@ mod imp {
             let mut capture = MicAccum::new(16_000, Arc::new(TestClock), tx);
             let mono = vec![0_i16; MIC_FRAME_SAMPLES];
 
-            // Host says the buffer's first sample was captured 300 ms before the
-            // callback (clock reads 1000): the 80 ms frame ends at 700 + 80.
             capture.push(&mono, 1, |s| f32::from(s), Some(300));
             assert_eq!(rx.try_recv().unwrap().1, 780);
 
-            // Without a host timestamp the last sample is assumed captured now.
             capture.push(&mono, 1, |s| f32::from(s), None);
             assert_eq!(rx.try_recv().unwrap().1, 1000);
         }

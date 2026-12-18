@@ -20,7 +20,6 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
     private var activeRecorder: AudioRecord? = null
 
     @SuppressLint("MissingPermission")
-    /** [onFrame] receives each 80 ms frame and how long ago its last sample was captured. */
     fun startCapture(onError: (String) -> Unit, onFrame: (FloatArray, Long) -> Unit) {
         if (capturing.get()) return
 
@@ -35,8 +34,6 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             encoding,
-            // ~3 s of headroom: ASR runs inline on this thread and decodes in bursts
-            // (encoder chunks, pause flushes); a smaller buffer overruns and drops speech.
             minBytes.coerceAtLeast(sampleRate * Short.SIZE_BYTES * 3),
         )
         try {
@@ -75,11 +72,6 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
         }, "lt-android-mic").apply { start() }
     }
 
-    /**
-     * How long ago sample [framesRead] was captured. Reads return buffered audio
-     * immediately when ASR has fallen behind, so "now" would make that audio look
-     * newer than it is. Falls back to 0 (i.e. "now") if the device gives no timestamp.
-     */
     private fun captureAgeMs(recorder: AudioRecord, ts: AudioTimestamp, framesRead: Long, sampleRate: Int): Long {
         if (recorder.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) != AudioRecord.SUCCESS) return 0L
         val capturedAtNs = ts.nanoTime + (framesRead - ts.framePosition) * 1_000_000_000L / sampleRate
@@ -131,10 +123,6 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
         var onsetConsumed = false
         val ts = AudioTimestamp()
 
-        // Report onset when the first sample is actually presented to the output
-        // (AudioTrack timestamp), not when it was queued: device and Bluetooth
-        // latency can add 100–300 ms. [force] falls back to "now" if the device
-        // never reports a timestamp.
         fun reportOnset(force: Boolean) {
             if (onsetConsumed) return
             val h = engineHandleProvider()

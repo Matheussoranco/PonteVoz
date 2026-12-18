@@ -143,10 +143,6 @@ int32_t lt_asr_get_result(
     return (int32_t)len;
 }
 
-/* Streaming transducers only emit text once a full encoder chunk (≈1.3 s for Kroko)
- * is buffered, so at a pause the last words are still undecoded. Pad with silence,
- * mark input finished, decode everything, then replace the stream (an online stream
- * cannot accept audio after InputFinished). */
 int32_t lt_asr_finish_utterance(
     LtAsrHandle *h,
     int32_t tail_padding_samples,
@@ -194,9 +190,6 @@ int32_t lt_asr_finish_utterance(
     return len;
 }
 
-/* Start time (s, relative to the stream) of each whitespace-separated word in the
- * current result. A token starting with U+2581 ("▁") begins a new word. Returns the
- * word count, or 0 when the model gives no timestamps. */
 int32_t lt_asr_get_word_starts(LtAsrHandle *h, float *out_secs, int32_t cap) {
     if (!h || !h->recognizer || !h->stream || !out_secs || cap <= 0) {
         return 0;
@@ -217,7 +210,6 @@ int32_t lt_asr_get_word_starts(LtAsrHandle *h, float *out_secs, int32_t cap) {
                            (unsigned char)tok[2] == 0x81;
             int starts_word = bpe_mark || tok[0] == ' ';
             if (starts_word || words == 0) {
-                /* A bare word marker at the very end is not a word yet. */
                 const char *rest = tok + (bpe_mark ? 3 : 1);
                 if (starts_word && rest[0] == '\0' && i + 1 >= res->count) {
                     continue;
@@ -255,8 +247,8 @@ struct LtVadHandle {
     int32_t window_size;
     float *pending;
     int32_t pending_len;
-    int64_t fed_total;     /* samples handed to the detector since create/reset */
-    int64_t last_seg_end;  /* end sample of the most recently finished segment, or -1 */
+    int64_t fed_total;
+    int64_t last_seg_end;
 };
 
 LtVadHandle *lt_vad_create(
@@ -345,9 +337,6 @@ void lt_vad_reset(LtVadHandle *h) {
     h->last_seg_end = -1;
 }
 
-/* Samples of audio received after the end of the speech segment that most recently
- * finished, or -1 if none finished since the last call. The detector only reports a
- * segment once min_silence_duration has elapsed, so this recovers the true speech end. */
 int64_t lt_vad_take_trailing_samples(LtVadHandle *h) {
     if (!h || h->last_seg_end < 0) {
         return -1;

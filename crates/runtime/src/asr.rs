@@ -14,19 +14,13 @@ use std::ffi::CString;
 #[derive(Debug, Clone)]
 pub struct AsrRuntimeConfig {
     pub num_threads: i32,
-    /// "modified_beam_search" fixes greedy errors (e.g. "Bom dia" → "Bom dial")
-    /// for a modest CPU cost; "greedy_search" is the fallback for very slow CPUs.
     pub decoding_method: String,
     pub enable_denoiser: bool,
     pub vad_threshold: f32,
-    /// Silence (s) before VAD ends a speech segment, which flushes and commits the
-    /// utterance. Too short splits phrases at natural mid-sentence hesitations.
     pub vad_min_silence_s: f32,
     pub rule1_min_trailing_silence: f32,
     pub rule2_min_trailing_silence: f32,
     pub rule3_min_utterance_length: f32,
-    /// Silence fed to the recognizer when VAD detects a pause, so the final
-    /// (partially buffered) encoder chunk is decoded before the phrase is committed.
     pub pause_flush_padding_ms: u32,
 }
 
@@ -38,10 +32,6 @@ impl Default for AsrRuntimeConfig {
             enable_denoiser: false,
             vad_threshold: 0.45,
             vad_min_silence_s: 0.5,
-            // Pauses are handled by the VAD flush, which sees the audio in real time.
-            // sherpa's silence rules judge the lagged decoder view and cut mid-word
-            // (e.g. "Pe" | "rfeito"), so they are effectively disabled; rule3 only
-            // caps runaway utterances.
             rule1_min_trailing_silence: 30.0,
             rule2_min_trailing_silence: 30.0,
             rule3_min_utterance_length: 20.0,
@@ -208,8 +198,6 @@ impl StreamingAsr for SherpaStreamingAsr {
             }
         }
 
-        // VAD reports a pause only after min_silence has elapsed; take the real
-        // speech end from the finished segment so latency is measured honestly.
         let trailing_samples = unsafe { lt_vad_take_trailing_samples(self.vad) };
         let pause_started = self.vad_was_active && !vad_active;
         self.vad_was_active = vad_active;
@@ -290,8 +278,6 @@ impl SherpaStreamingAsr {
         }
     }
 
-    /// Per-word start times on the session clock, or empty when the recognizer's
-    /// tokens can't be matched to the words of `text`.
     fn word_start_times(&self, text: &str) -> Vec<i64> {
         let word_count = text.split_whitespace().count();
         let Some(origin) = self.utterance_origin_ms else {

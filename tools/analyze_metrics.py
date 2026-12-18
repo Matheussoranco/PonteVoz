@@ -22,12 +22,6 @@ def percentile(sorted_vals: list[int], pct: float) -> float:
 
 
 def long_turn_leads(played: list[dict], stale: list[dict], unclear: list[dict]) -> list[int]:
-    """For each long turn (one with mid-turn commits), how far ahead of the speaker
-    finishing the first English audio started (ms; positive = during the turn).
-
-    A turn is a run of mid-turn phrases closed by a non-mid-turn phrase or an
-    unclear marker; its end is that closing item's source end. Turns where no
-    audio played at all are reported as None (they failed the check)."""
     items = []
     for e in played:
         items.append((e["seq_id"], e["mid_turn"], e["source_phrase_end_ms"], e["playback_onset_ms"]))

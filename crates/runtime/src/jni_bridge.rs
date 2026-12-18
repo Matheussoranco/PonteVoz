@@ -297,8 +297,6 @@ mod android {
             return -1;
         }
         let eng = unsafe { &*(handle as *const AndroidEngine) };
-        // The frame may have waited in the AudioRecord buffer while ASR caught up;
-        // stamp it with when it was captured, not when it was read.
         let frame_end_ms = eng.clock.now_ms() - frame_age_ms.clamp(0, 10_000);
         match eng.session.push_audio_frame(&buf, frame_end_ms) {
             Ok(()) => 0,
