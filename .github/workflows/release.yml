@@ -94,9 +94,32 @@ jobs:
       - name: Build Rust + sherpa-onnx native Android libraries (arm64-v8a & armeabi-v7a)
         run: ./android/build_native.sh
 
+      - name: Materialize signing keystore (base64 -> file)
+        env:
+          KEYSTORE_B64: ${{ secrets.PONTEVOZ_KEYSTORE_PATH }}
+        run: |
+          # The PONTEVOZ_KEYSTORE_PATH secret holds the release keystore as
+          # single-line base64. Decode it into $RUNNER_TEMP and export the file
+          # path via GITHUB_ENV so build.gradle.kts file(...) finds a real file.
+          # Tolerant by design: an empty/blank secret warns and exports nothing, so
+          # the signing step guard below still fails with the canonical
+          # "Android release signing secrets are not configured." error -- we must
+          # never silently build an unsigned APK in CI.
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::PONTEVOZ_KEYSTORE_PATH secret is empty; skipping keystore materialization."
+            exit 0
+          fi
+          KS="$RUNNER_TEMP/pontevoz-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r' | base64 --decode > "$KS"
+          if [ ! -s "$KS" ]; then
+            echo "::warning::Decoded keystore is empty; not exporting PONTEVOZ_KEYSTORE_PATH."
+            rm -f "$KS"
+            exit 0
+          fi
+          echo "PONTEVOZ_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+
       - name: Build installable Android APK (signed release)
         env:
-          PONTEVOZ_KEYSTORE_PATH: ${{ secrets.PONTEVOZ_KEYSTORE_PATH }}
           PONTEVOZ_KEYSTORE_STORE_PASSWORD: ${{ secrets.PONTEVOZ_KEYSTORE_STORE_PASSWORD }}
           PONTEVOZ_KEY_ALIAS: ${{ secrets.PONTEVOZ_KEY_ALIAS }}
           PONTEVOZ_KEY_PASSWORD: ${{ secrets.PONTEVOZ_KEY_PASSWORD }}

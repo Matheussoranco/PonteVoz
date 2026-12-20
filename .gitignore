@@ -21,6 +21,10 @@
 /android/app/src/main/jniLibs/
 /android/app/src/main/assets/models/
 
+# Signing keystores (never commit)
+*.jks
+*.keystore
+
 # Python
 __pycache__/
 *.pyc
