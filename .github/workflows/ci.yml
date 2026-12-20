@@ -43,8 +43,11 @@ jobs:
       - name: Configure Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          # The runner image ships the SDK but not sdkmanager on PATH.
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "$(dirname "$SDKMANAGER")" >> $GITHUB_PATH
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
       - name: Compile Kotlin (debug)
         working-directory: android
         run: gradle compileDebugKotlin --no-daemon
