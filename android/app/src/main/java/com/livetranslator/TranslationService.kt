@@ -207,7 +207,9 @@ class TranslationService : Service(), NativeBridge.Callback {
         }
         releaseWakeLock()
         _uiState.value = SessionUiSnapshot(error = error)
-        runOnUiThread { stopForeground(STOP_FOREGROUND_REMOVE) }
+        // A Service has no runOnUiThread; post to the main looper instead
+        // (same pattern as postStopSelf).
+        Handler(Looper.getMainLooper()).post { stopForeground(STOP_FOREGROUND_REMOVE) }
     }
 
     private fun releaseWakeLock() {

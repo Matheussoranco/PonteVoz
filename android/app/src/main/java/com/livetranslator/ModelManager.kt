@@ -23,7 +23,8 @@ object ModelManager {
     // against its SHA-256 before it is accepted; a mismatch fails setup instead of
     // silently installing different weights. Files without a pin are installed
     // unverified.
-    private const val REQUIRED_SHA256 = mapOf(
+    // `const` is only allowed for primitives/String — this is a plain val.
+    private val REQUIRED_SHA256: Map<String, String> = mapOf(
         "vad/silero_vad.int8.onnx" to "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20",
         "enhance/gtcrn_simple.onnx" to "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
         "asr/kroko_64l/encoder.int8.onnx" to "a3b9fa84fdea2c562e2370c0a758babdfe9dbb58a9fc283a6fe39bbc93fd8b5f",
@@ -101,7 +102,6 @@ object ModelManager {
 
         for ((idx, item) in requiredDirectFiles.withIndex()) {
             val dest = File(root, item.relPath)
-            let step_base = idx / totalSteps.toFloat()
             if (dest.exists() && dest.length() > 0) {
                 // Cached files are verified too: a truncated or swapped cache must
                 // not pass as a healthy install.
