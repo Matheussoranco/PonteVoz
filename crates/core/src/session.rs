@@ -120,7 +120,16 @@ impl LiveSession {
                         let en_text = match translator.translate_pt_to_en(&phrase.source_pt) {
                             Ok(t) => t.trim().to_string(),
                             Err(err) => {
+                                // Never drop a committed phrase silently: surface a
+                                // visible unclear marker and count it in telemetry.
                                 tracing::warn!("translation error on seq {}: {err}", phrase.seq_id);
+                                scheduler.mark_unclear(
+                                    phrase.seq_id,
+                                    phrase.source_phrase_end_ms,
+                                    0,
+                                    phrase.rms_db,
+                                    UnclearReasonCode::TranslationFailed,
+                                );
                                 continue;
                             }
                         };
@@ -152,7 +161,16 @@ impl LiveSession {
                             let audio = match synthesizer.synthesize_en(&en_text) {
                                 Ok(a) => a,
                                 Err(err) => {
+                                    // Same guarantee as the MT path: a failed
+                                    // synthesis surfaces as a visible marker.
                                     tracing::warn!("tts error on seq {}: {err}", phrase.seq_id);
+                                    scheduler.mark_unclear(
+                                        phrase.seq_id,
+                                        phrase.source_phrase_end_ms,
+                                        0,
+                                        phrase.rms_db,
+                                        UnclearReasonCode::SynthesisFailed,
+                                    );
                                     continue;
                                 }
                             };

@@ -69,6 +69,16 @@ struct CallbackPlayback {
 unsafe impl Send for CallbackPlayback {}
 unsafe impl Sync for CallbackPlayback {}
 
+/// Frees an onset context box without invoking the closure (used when the
+/// platform will never fire the callback).
+fn drop_onset_ctx(onset_ctx: *mut c_void) {
+    if onset_ctx.is_null() {
+        return;
+    }
+    let _boxed: Box<Box<dyn FnOnce(i64) + Send>> =
+        unsafe { Box::from_raw(onset_ctx as *mut Box<dyn FnOnce(i64) + Send>) };
+}
+
 extern "C" fn onset_trampoline(onset_ctx: *mut c_void, actual_onset_ms: i64) {
     if onset_ctx.is_null() {
         return;
@@ -99,6 +109,9 @@ impl AudioPlayback for CallbackPlayback {
             ctx,
         );
         if rc != 0 {
+            // The platform declined playback and (by contract) will not fire the
+            // onset callback, so free the boxed closure here to avoid a leak.
+            drop_onset_ctx(ctx);
             Err(CoreError::Playback(format!(
                 "platform playback callback returned {rc}"
             )))
@@ -340,17 +353,32 @@ pub extern "C" fn lt_engine_push_audio(
     engine: *mut LtEngine,
     samples_16k: *const f32,
     sample_count: i32,
+    frame_age_ms: i64,
 ) -> i32 {
     if engine.is_null() || samples_16k.is_null() || sample_count <= 0 {
         return -1;
     }
     let eng = unsafe { &*engine };
     let slice = unsafe { std::slice::from_raw_parts(samples_16k, sample_count as usize) };
-    let now = eng.clock.now_ms();
-    match eng.session.push_audio_frame(slice, now) {
+    // Stamp the frame with its actual capture time, not with "now": the caller
+    // reports how old the frame is (capture lag), mirroring the JNI bridge.
+    let frame_end_ms = eng.clock.now_ms() - frame_age_ms.clamp(0, 10_000);
+    match eng.session.push_audio_frame(slice, frame_end_ms) {
         Ok(()) => 0,
         Err(_) => -1,
     }
+}
+
+/// Free an onset context that the platform playback layer will never fire
+/// (e.g. playback was cancelled or failed before the first sample played).
+/// Mirrors the JNI `nativeDropOnset`; prevents leaking the boxed `FnOnce`.
+///
+/// # Safety
+/// `onset_ctx` must be a context previously handed to a `LtPlayAudioCallback`
+/// via `onset_cb`/`onset_ctx`, and must not have been fired or freed yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lt_drop_onset(onset_ctx: *mut c_void) {
+    drop_onset_ctx(onset_ctx);
 }
 
 #[unsafe(no_mangle)]

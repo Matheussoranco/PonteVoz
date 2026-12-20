@@ -259,7 +259,7 @@ impl PhraseCommitter {
         let rms_db = self.segment_peak_rms_db.max(step.rms_db);
         self.committed_word_count = end_idx;
 
-        match assess_phrase_clarity(&phrase_text, rms_db, step.confidence, &self.config) {
+        match assess_phrase_clarity(&phrase_text, rms_db, &self.config) {
             ClarityVerdict::Usable => {
                 self.committed_in_current_segment = true;
                 self.last_commit_ms = Some(now_ms);
@@ -379,7 +379,6 @@ mod tests {
             partial_text: text.to_string(),
             is_endpoint: endpoint,
             vad_speech_active: vad,
-            confidence: Some(0.9),
             last_token_end_ms: None,
             rms_db,
             word_start_ms: Vec::new(),

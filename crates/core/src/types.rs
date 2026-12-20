@@ -24,9 +24,11 @@ pub struct CaptionEntry {
 
 impl CaptionEntry {
     pub fn wipe(&mut self) {
+        // Volatile stores: without them the optimizer may delete the zeroing as
+        // dead stores right before the buffer is freed.
         unsafe {
             for b in self.text.as_bytes_mut() {
-                *b = 0;
+                std::ptr::write_volatile(b, 0);
             }
         }
         self.text.clear();
@@ -85,8 +87,10 @@ impl AudioChunk {
     }
 
     pub fn wipe(&mut self) {
-        for s in &mut self.samples {
-            *s = 0.0;
+        // Volatile stores so the zeroing survives dead-store elimination before
+        // the samples buffer is freed.
+        for s in self.samples.iter_mut() {
+            unsafe { std::ptr::write_volatile(s, 0.0) };
         }
         self.samples.clear();
         self.samples.shrink_to_fit();
@@ -165,10 +169,11 @@ pub enum MetricsEvent {
 #[serde(rename_all = "snake_case")]
 pub enum UnclearReasonCode {
     EmptyTranscript,
-    LowConfidence,
     LowSignalRms,
     NonLexicalNoise,
     EmptyTranslation,
+    TranslationFailed,
+    SynthesisFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +194,6 @@ pub struct SessionConfig {
     pub stale_cutoff_ms: i64,
     pub min_unclear_speech_ms: i64,
     pub min_speech_rms_db: f32,
-    pub min_asr_confidence: f32,
     pub unclear_marker_text: String,
 }
 
@@ -203,7 +207,6 @@ impl Default for SessionConfig {
             stale_cutoff_ms: 2500,
             min_unclear_speech_ms: 600,
             min_speech_rms_db: -48.0,
-            min_asr_confidence: 0.30,
             unclear_marker_text: "Couldn't hear clearly".to_string(),
         }
     }

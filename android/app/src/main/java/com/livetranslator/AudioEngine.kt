@@ -95,68 +95,73 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
         }
         playbackCancelled.set(false)
 
-        val minBytes = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT,
-        ).coerceAtLeast(4096)
-
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .build()
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(minBytes)
-            .build()
-
-        activeTrack = track
+        // The track lives in a nullable var assigned inside the try so the
+        // finally block can release it — and, critically, drop the native onset
+        // pointer — even when AudioTrack.Builder().build() throws. Previously
+        // build() ran before the try, so an exception there leaked onsetPtr.
+        var track: AudioTrack? = null
         var onsetConsumed = false
         val ts = AudioTimestamp()
-
-        fun reportOnset(force: Boolean) {
-            if (onsetConsumed) return
-            val h = engineHandleProvider()
-            val nowMs = if (h != 0L) NativeBridge.nativeNowMs(h) else 0L
-            val onsetMs = if (track.getTimestamp(ts) && ts.framePosition > 0) {
-                val startedNs = ts.nanoTime - ts.framePosition * 1_000_000_000L / sampleRate
-                nowMs - (System.nanoTime() - startedNs) / 1_000_000L
-            } else if (force) {
-                nowMs
-            } else {
-                return
-            }
-            onsetConsumed = true
-            NativeBridge.nativeNotifyOnset(onsetPtr, onsetMs)
-        }
-
         try {
-            track.play()
+            val minBytes = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT,
+            ).coerceAtLeast(4096)
+
+            val built = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(minBytes)
+                .build()
+            track = built
+            activeTrack = built
+
+            fun reportOnset(force: Boolean) {
+                if (onsetConsumed) return
+                val h = engineHandleProvider()
+                val nowMs = if (h != 0L) NativeBridge.nativeNowMs(h) else 0L
+                val onsetMs = if (built.getTimestamp(ts) && ts.framePosition > 0) {
+                    val startedNs = ts.nanoTime - ts.framePosition * 1_000_000_000L / sampleRate
+                    nowMs - (System.nanoTime() - startedNs) / 1_000_000L
+                } else if (force) {
+                    nowMs
+                } else {
+                    return
+                }
+                onsetConsumed = true
+                NativeBridge.nativeNotifyOnset(onsetPtr, onsetMs)
+            }
+
+            built.play()
             var offset = 0
             val primeChunk = (sampleRate / 25).coerceAtMost(samples.size)
 
             while (offset < samples.size && !playbackCancelled.get()) {
                 val count = (samples.size - offset).coerceAtMost(primeChunk)
-                val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+                val written = built.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
                 offset += written
                 reportOnset(force = false)
             }
             if (!playbackCancelled.get() && offset > 0) {
-                val played = track.playbackHeadPosition.toLong() and 0xffffffffL
+                val played = built.playbackHeadPosition.toLong() and 0xffffffffL
                 val remainingMs = (offset.toLong() - played).coerceAtLeast(0) * 1000 / sampleRate
                 val deadline = android.os.SystemClock.elapsedRealtime() + remainingMs + 250
                 while (!playbackCancelled.get() &&
-                    (track.playbackHeadPosition.toLong() and 0xffffffffL) < offset.toLong() &&
+                    (built.playbackHeadPosition.toLong() and 0xffffffffL) < offset.toLong() &&
                     android.os.SystemClock.elapsedRealtime() < deadline
                 ) {
                     reportOnset(force = false)
@@ -169,10 +174,12 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
                 NativeBridge.nativeDropOnset(onsetPtr)
             }
             activeTrack = null
-            runCatching {
-                track.pause()
-                track.flush()
-                track.release()
+            track?.let { t ->
+                runCatching {
+                    t.pause()
+                    t.flush()
+                    t.release()
+                }
             }
         }
     }

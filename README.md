@@ -51,7 +51,7 @@ python3 tools/analyze_metrics.py runs/quiet.jsonl --device "dev-linux" --setting
 python tools\download_models.py --libs win-x64 --asr kroko_64l --tts supertonic
 cargo build --release -p live-translator-desktop -p live-translator-cli
 copy third_party\sherpa-onnx-win-x64\lib\*.dll target\release\
-.\target\release\live-translator-desktop.exe models
+.\target\release\PonteVoz.exe models
 ```
 
 ### Android
@@ -65,4 +65,4 @@ cargo install cargo-ndk
 
 ## Status
 
-Prototype verified on dev Linux x86_64 with unit/integration tests and synthetic real-time WAV benchmarks. V1 acceptance remains gated on real-conversation offline testing on the target Windows 11 Dell PC and entry-level Android phone (see tickets in [`.scratch/live-translator-v1/issues`](.scratch/live-translator-v1/issues)).
+Prototype verified on dev Linux x86_64 with unit/integration tests and synthetic real-time WAV benchmarks. V1 acceptance remains gated on real-conversation offline testing on the target Windows 11 Dell PC and entry-level Android phone (see tickets in [GitHub Issues](https://github.com/Matheussoranco/PonteVoz/issues)).

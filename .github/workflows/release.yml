@@ -94,14 +94,27 @@ jobs:
       - name: Build Rust + sherpa-onnx native Android libraries (arm64-v8a & armeabi-v7a)
         run: ./android/build_native.sh
 
-      - name: Build installable Android APK
+      - name: Build installable Android APK (signed release)
+        env:
+          PONTEVOZ_KEYSTORE_PATH: ${{ secrets.PONTEVOZ_KEYSTORE_PATH }}
+          PONTEVOZ_KEYSTORE_STORE_PASSWORD: ${{ secrets.PONTEVOZ_KEYSTORE_STORE_PASSWORD }}
+          PONTEVOZ_KEY_ALIAS: ${{ secrets.PONTEVOZ_KEY_ALIAS }}
+          PONTEVOZ_KEY_PASSWORD: ${{ secrets.PONTEVOZ_KEY_PASSWORD }}
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: |
+          # Fail clearly if signing secrets are not configured.
+          # A release without these secrets cannot be published securely.
+          if [ -z "$PONTEVOZ_KEYSTORE_PATH" ] || [ -z "$PONTEVOZ_KEYSTORE_STORE_PASSWORD" ] || [ -z "$PONTEVOZ_KEY_ALIAS" ] || [ -z "$PONTEVOZ_KEY_PASSWORD" ]; then
+            echo "::error::Android release signing secrets are not configured."
+            echo "Add the following repository secrets: PONTEVOZ_KEYSTORE_PATH, PONTEVOZ_KEYSTORE_STORE_PASSWORD, PONTEVOZ_KEY_ALIAS, PONTEVOZ_KEY_PASSWORD"
+            exit 1
+          fi
+          gradle assembleRelease --no-daemon
 
       - name: Stage APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/PonteVoz-android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist/PonteVoz-android.apk
           ls -lh dist/PonteVoz-android.apk
 
       - name: Upload Android APK artifact

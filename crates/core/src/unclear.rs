@@ -9,18 +9,11 @@ pub enum ClarityVerdict {
 pub fn assess_phrase_clarity(
     pt_text: &str,
     rms_db: f32,
-    confidence: Option<f32>,
     config: &SessionConfig,
 ) -> ClarityVerdict {
     let trimmed = pt_text.trim();
     if trimmed.is_empty() {
         return ClarityVerdict::Unclear(UnclearReasonCode::EmptyTranscript);
-    }
-
-    if let Some(conf) = confidence {
-        if conf < config.min_asr_confidence {
-            return ClarityVerdict::Unclear(UnclearReasonCode::LowConfidence);
-        }
     }
 
     if rms_db < config.min_speech_rms_db {
@@ -80,26 +73,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_empty_low_confidence_low_rms_and_gibberish() {
+    fn rejects_empty_low_rms_and_gibberish() {
         let cfg = SessionConfig::default();
         assert_eq!(
-            assess_phrase_clarity("   ", -20.0, Some(0.9), &cfg),
+            assess_phrase_clarity("   ", -20.0, &cfg),
             ClarityVerdict::Unclear(UnclearReasonCode::EmptyTranscript)
         );
         assert_eq!(
-            assess_phrase_clarity("bom dia", -20.0, Some(0.12), &cfg),
-            ClarityVerdict::Unclear(UnclearReasonCode::LowConfidence)
-        );
-        assert_eq!(
-            assess_phrase_clarity("bom dia", -60.0, Some(0.9), &cfg),
+            assess_phrase_clarity("bom dia", -60.0, &cfg),
             ClarityVerdict::Unclear(UnclearReasonCode::LowSignalRms)
         );
         assert_eq!(
-            assess_phrase_clarity("...", -20.0, Some(0.9), &cfg),
+            assess_phrase_clarity("...", -20.0, &cfg),
             ClarityVerdict::Unclear(UnclearReasonCode::NonLexicalNoise)
         );
         assert_eq!(
-            assess_phrase_clarity("aaaaaaa", -20.0, Some(0.9), &cfg),
+            assess_phrase_clarity("aaaaaaa", -20.0, &cfg),
             ClarityVerdict::Unclear(UnclearReasonCode::NonLexicalNoise)
         );
     }
@@ -108,7 +97,7 @@ mod tests {
     fn accepts_clear_portuguese_phrase() {
         let cfg = SessionConfig::default();
         assert_eq!(
-            assess_phrase_clarity("vamos começar a reunião", -18.5, Some(0.82), &cfg),
+            assess_phrase_clarity("vamos começar a reunião", -18.5, &cfg),
             ClarityVerdict::Usable
         );
     }

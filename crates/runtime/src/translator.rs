@@ -179,6 +179,12 @@ impl OptimaMtTranslator {
 
         let mut next_token = self.config.decoder_start_token_id;
         let mut generated: Vec<u32> = Vec::with_capacity(self.max_new_tokens);
+        // Greedy decoding can fall into repetition loops and burn the full
+        // max_new_tokens budget (each step is a full decoder run on CPU, which
+        // blows the staleness cutoff). Standard repetition penalty (Fan et al.
+        // 2018) applied to already-generated token ids: O(1) per candidate.
+        let repetition_penalty: f32 = 1.5;
+        let mut seen_tokens: Vec<u8> = Vec::new();
 
         for step in 0..self.max_new_tokens {
             let use_cache = step > 0;
@@ -206,6 +212,9 @@ impl OptimaMtTranslator {
                 .map_err(ort_err)?;
             let vocab = logits.shape()[2];
 
+            if seen_tokens.len() < vocab {
+                seen_tokens.resize(vocab, 0);
+            }
             let mut best_id: usize = 0;
             let mut best_val = f32::NEG_INFINITY;
             let pad_id = self.config.pad_token_id as usize;
@@ -215,8 +224,19 @@ impl OptimaMtTranslator {
                 if tok_id == pad_id {
                     continue;
                 }
-                if val > best_val {
-                    best_val = val;
+                // Repetition penalty: suppress tokens already emitted so greedy
+                // decoding cannot lock into a loop until max_new_tokens.
+                let penalized = if seen_tokens[tok_id] != 0 {
+                    if val > 0.0 {
+                        val / repetition_penalty
+                    } else {
+                        val * repetition_penalty
+                    }
+                } else {
+                    val
+                };
+                if penalized > best_val {
+                    best_val = penalized;
                     best_id = tok_id;
                 }
             }
@@ -225,6 +245,7 @@ impl OptimaMtTranslator {
             if picked == self.config.eos_token_id {
                 break;
             }
+            seen_tokens[best_id] = 1;
             generated.push(best_id as u32);
             next_token = picked;
 

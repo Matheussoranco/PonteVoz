@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.util.concurrent.Executors
 
 enum class CaptionItemKind { SPOKEN, STALE_SKIPPED, UNCLEAR_MARKER }
 
@@ -74,8 +75,19 @@ class TranslationService : Service(), NativeBridge.Callback {
 
     @Volatile
     private var engineHandle: Long = 0L
+
+    @Volatile
+    private var stopRequested = false
     private lateinit var audioEngine: AudioEngine
     private var wakeLock: PowerManager.WakeLock? = null
+
+    // Every native engine lifecycle step (model discovery, loading ~350 MB of
+    // ONNX weights, start, stop, destroy) runs on this single thread, never on
+    // the main thread: a synchronous load would ANR the service, and the
+    // single-threaded executor serializes start/stop without extra locking.
+    private val lifecycleExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "lt-session-lifecycle")
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -86,22 +98,27 @@ class TranslationService : Service(), NativeBridge.Callback {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                // Promote to foreground immediately (system requirement for
+                // startForegroundService); the heavy work follows off-main.
+                stopRequested = false
+                promoteToForeground()
                 val denoiser = intent.getBooleanExtra(EXTRA_ENABLE_DENOISER, false)
                 val staleCutoff = intent.getLongExtra(EXTRA_STALE_CUTOFF_MS, 2500L)
-                handleStart(denoiser, staleCutoff)
+                lifecycleExecutor.execute { startSessionInternal(denoiser, staleCutoff) }
             }
 
             ACTION_STOP -> {
-                handleStop()
-                stopSelf()
+                stopRequested = true
+                lifecycleExecutor.execute {
+                    stopSessionInternal()
+                    Handler(Looper.getMainLooper()).post { stopSelf() }
+                }
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun handleStart(enableDenoiser: Boolean, staleCutoffMs: Long) {
-        if (engineHandle != 0L) return
-
+    private fun promoteToForeground() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -112,11 +129,16 @@ class TranslationService : Service(), NativeBridge.Callback {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+    /** Runs on [lifecycleExecutor], never on the main thread. */
+    private fun startSessionInternal(enableDenoiser: Boolean, staleCutoffMs: Long) {
+        if (engineHandle != 0L) return
 
         val modelsDir = ModelManager.modelsDir(this)
         if (!NativeBridge.nativeCheckOfflineReady(modelsDir.absolutePath, "kroko_64l")) {
-            handleStop("Models are not prepared for offline use.")
-            stopSelf()
+            stopSessionInternal("Models are not prepared for offline use.")
+            postStopSelf()
             return
         }
 
@@ -125,6 +147,8 @@ class TranslationService : Service(), NativeBridge.Callback {
             acquire(2 * 60 * 60 * 1000L)
         }
 
+        // Loads the full offline model suite (~350 MB): strictly off the main
+        // thread, or the service ANRs while the weights are read.
         val handle = NativeBridge.nativeCreate(
             modelsDir = modelsDir.absolutePath,
             asrProfile = "kroko_64l",
@@ -133,9 +157,16 @@ class TranslationService : Service(), NativeBridge.Callback {
             staleCutoffMs = staleCutoffMs,
             callback = this,
         )
+        if (stopRequested) {
+            // A stop arrived while the models were loading: tear down at once;
+            // the queued stop task finishes the UI/foreground cleanup.
+            if (handle != 0L) NativeBridge.nativeDestroy(handle)
+            releaseWakeLock()
+            return
+        }
         if (handle == 0L) {
-            handleStop("Failed to initialize offline translation engine.")
-            stopSelf()
+            stopSessionInternal("Failed to initialize offline translation engine.")
+            postStopSelf()
             return
         }
 
@@ -143,10 +174,11 @@ class TranslationService : Service(), NativeBridge.Callback {
         NativeBridge.nativeStart(handle)
         try {
             audioEngine.startCapture(onError = { message ->
-                Handler(Looper.getMainLooper()).post {
-                    if (engineHandle == handle) {
-                        handleStop(message)
-                        stopSelf()
+                // Microphone failure: tear down on the lifecycle thread too.
+                runCatching {
+                    lifecycleExecutor.execute {
+                        stopSessionInternal(message)
+                        postStopSelf()
                     }
                 }
             }) { frame, frameAgeMs ->
@@ -155,28 +187,44 @@ class TranslationService : Service(), NativeBridge.Callback {
                 }
             }
         } catch (e: Exception) {
-            handleStop(e.message ?: "Could not start microphone.")
-            stopSelf()
+            stopSessionInternal(e.message ?: "Could not start microphone.")
+            postStopSelf()
         }
     }
 
-    private fun handleStop(error: String? = null) {
-        audioEngine.stopCapture()
-        audioEngine.stopAndFlushPlayback()
+    /**
+     * Runs on [lifecycleExecutor], never on the main thread: `nativeStop` joins
+     * the MT/TTS/playback worker threads and can take seconds.
+     */
+    private fun stopSessionInternal(error: String? = null) {
+        runCatching { audioEngine.stopCapture() }
+        runCatching { audioEngine.stopAndFlushPlayback() }
         val h = engineHandle
         engineHandle = 0L
         if (h != 0L) {
-            NativeBridge.nativeStop(h)
-            NativeBridge.nativeDestroy(h)
+            runCatching { NativeBridge.nativeStop(h) }
+            runCatching { NativeBridge.nativeDestroy(h) }
         }
+        releaseWakeLock()
+        _uiState.value = SessionUiSnapshot(error = error)
+        runOnUiThread { stopForeground(STOP_FOREGROUND_REMOVE) }
+    }
+
+    private fun releaseWakeLock() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        _uiState.value = SessionUiSnapshot(error = error)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun postStopSelf() {
+        Handler(Looper.getMainLooper()).post { stopSelf() }
     }
 
     override fun onDestroy() {
-        if (engineHandle != 0L || wakeLock != null) handleStop()
+        // Never tear the engine down synchronously here: onDestroy runs on the
+        // main thread and nativeStop can block for seconds.
+        stopRequested = true
+        runCatching { lifecycleExecutor.execute { stopSessionInternal() } }
+        lifecycleExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -215,7 +263,11 @@ class TranslationService : Service(), NativeBridge.Callback {
             }
 
             NativeBridge.UI_SESSION_CLEARED -> {
-                _uiState.value = SessionUiSnapshot(error = error)
+                // Session wiped (Stop & Clear): reset captions and the listening
+                // flag. There is no error to carry here — the previous code
+                // referenced an `error` that does not exist in this scope, which
+                // broke compilation of the whole Android module.
+                _uiState.value = SessionUiSnapshot(listening = false)
             }
         }
     }

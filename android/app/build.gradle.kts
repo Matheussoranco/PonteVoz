@@ -20,9 +20,33 @@ android {
         }
     }
 
+    // Conditional release signing: if all PONTEVOZ_* env vars are set,
+    // sign the release APK. Otherwise, produce an unsigned release APK.
+    // This allows local unsigned builds and CI to fail clearly if secrets
+    // are missing (required for a real release).
+    val keystorePath = System.getenv("PONTEVOZ_KEYSTORE_PATH")
+    val storePassword = System.getenv("PONTEVOZ_KEYSTORE_STORE_PASSWORD")
+    val keyAlias = System.getenv("PONTEVOZ_KEY_ALIAS")
+    val keyPassword = System.getenv("PONTEVOZ_KEY_PASSWORD")
+    val canSign = keystorePath != null && storePassword != null && keyAlias != null && keyPassword != null
+
+    signingConfigs {
+        if (canSign) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = storePassword
+                keyAlias = keyAlias
+                keyPassword = keyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (canSign) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

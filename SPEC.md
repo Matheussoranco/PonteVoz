@@ -1,4 +1,5 @@
 # Live Translator V1 — Offline Brazilian Portuguese → English
+*(Shipped as **PonteVoz**)*
 
 Status: agreed product brief; feasibility and release acceptance not yet verified.
 

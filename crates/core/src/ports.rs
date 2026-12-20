@@ -20,7 +20,6 @@ pub struct AsrStepOutput {
     pub partial_text: String,
     pub is_endpoint: bool,
     pub vad_speech_active: bool,
-    pub confidence: Option<f32>,
     pub last_token_end_ms: Option<i64>,
     pub rms_db: f32,
     pub word_start_ms: Vec<i64>,

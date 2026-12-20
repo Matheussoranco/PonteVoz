@@ -4,47 +4,184 @@ mod imp {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, Sample, SampleFormat, StreamConfig};
     use live_translator_core::{AudioChunk, AudioPlayback, Clock, CoreError};
-    use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, mpsc};
-    use std::thread::JoinHandle;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread::{JoinHandle, sleep};
+    use std::time::Duration;
+
+    /// One-shot onset handoff from the audio callback to a non-RT thread.
+    /// The platform onset closure may lock, serialize JSON, write to disk and
+    /// repaint (desktop sinks do all four), so it must never run on the CPAL
+    /// callback thread — only its computed timestamp and a pointer travel here.
+    enum OnsetEvent {
+        Fire(usize, i64),
+        Discard(usize),
+    }
+
+    /// Minimal lock-free single-producer/single-consumer ring buffer of f32
+    /// samples. The producer is the playback worker thread (`play_blocking`);
+    /// the consumer is the CPAL output callback. Neither side locks or
+    /// allocates per sample: the callback only moves atomic cursors and copies
+    /// one slot.
+    ///
+    /// # Safety of sharing the raw buffer
+    /// Exactly one thread ever calls `push` (the producer) and exactly one ever
+    /// calls `pop`/`drain` (the consumer). The producer writes only the slot at
+    /// `head` and then publishes it with a `Release` store; the consumer reads
+    /// only slots below `head` after an `Acquire` load, so every read is
+    /// happens-after its write. The consumer's `Release` store on `tail` lets
+    /// the producer's `Acquire` load observe reclaimed slots. No two threads
+    /// touch the same slot at the same instant, so the raw pointer is sound.
+    struct SpscRing {
+        buf: *mut f32,
+        cap: usize,
+        mask: usize,
+        head: AtomicUsize,
+        tail: AtomicUsize,
+    }
+
+    // SAFETY: see the type-level note — single producer, single consumer, with
+    // Release/Acquire handoff on the head/tail cursors.
+    unsafe impl Send for SpscRing {}
+    unsafe impl Sync for SpscRing {}
+
+    impl SpscRing {
+        fn new(capacity: usize) -> Self {
+            let cap = capacity.next_power_of_two().max(2);
+            let layout = std::alloc::Layout::array::<f32>(cap).expect("ring layout overflow");
+            // SAFETY: `layout` is valid (non-zero size, cap >= 2).
+            let buf = unsafe { std::alloc::alloc_zeroed(layout) as *mut f32 };
+            assert!(!buf.is_null(), "SpscRing allocation failed");
+            Self {
+                buf,
+                cap,
+                mask: cap - 1,
+                head: AtomicUsize::new(0),
+                tail: AtomicUsize::new(0),
+            }
+        }
+
+        fn is_empty(&self) -> bool {
+            self.tail.load(Ordering::Acquire) == self.head.load(Ordering::Acquire)
+        }
+
+        fn push(&self, sample: f32) -> bool {
+            let head = self.head.load(Ordering::Relaxed);
+            let tail = self.tail.load(Ordering::Acquire);
+            if head.wrapping_sub(tail) >= self.cap {
+                return false;
+            }
+            // SAFETY: single producer; slot `head & mask` belongs to this
+            // producer and is not read by the consumer until head is published.
+            unsafe { self.buf.add(head & self.mask).write(sample) };
+            self.head.store(head.wrapping_add(1), Ordering::Release);
+            true
+        }
+
+        fn pop(&self) -> Option<f32> {
+            let tail = self.tail.load(Ordering::Relaxed);
+            let head = self.head.load(Ordering::Acquire);
+            if tail == head {
+                return None;
+            }
+            // SAFETY: single consumer; slot `tail & mask` was written by the
+            // producer and published via the head Release/Acquire pair above.
+            let sample = unsafe { self.buf.add(tail & self.mask).read() };
+            self.tail.store(tail.wrapping_add(1), Ordering::Release);
+            Some(sample)
+        }
+
+        /// Consumer-side reset: discards every buffered sample. Only the
+        /// consumer (the audio callback) may call it, keeping `tail`
+        /// single-owner.
+        fn drain(&self) {
+            self.tail
+                .store(self.head.load(Ordering::Acquire), Ordering::Release);
+        }
+    }
+
+    impl Drop for SpscRing {
+        fn drop(&mut self) {
+            let layout = std::alloc::Layout::array::<f32>(self.cap).expect("ring layout overflow");
+            // SAFETY: `buf` was allocated with this layout and not yet freed.
+            unsafe { std::alloc::dealloc(self.buf as *mut u8, layout) };
+        }
+    }
+
+    /// ~21.8 s of mono audio at 48 kHz; longer utterances stream through it
+    /// (the producer waits for space instead of the callback ever waiting).
+    const RING_CAPACITY_SAMPLES: usize = 1 << 20;
+
+    struct PlaybackShared {
+        clock: Arc<dyn Clock>,
+        ring: SpscRing,
+        /// Set by the producer after every sample of an utterance is pushed
+        /// (release), cleared by the callback once the ring drains.
+        active: AtomicBool,
+        cancelled: AtomicBool,
+        /// Boxed `FnOnce(i64)` onset closure, one per in-flight utterance.
+        /// Swapped out (acq_rel) by whoever claims it; 0 means "none".
+        onset_slot: AtomicUsize,
+    }
 
     pub struct CpalHeadphonePlayback {
         output_sample_rate: u32,
         shared: Arc<PlaybackShared>,
         shutdown_tx: Mutex<Option<mpsc::Sender<()>>>,
         owner_thread: Mutex<Option<JoinHandle<()>>>,
+        onset_tx: Mutex<Option<mpsc::Sender<OnsetEvent>>>,
+        onset_thread: Mutex<Option<JoinHandle<()>>>,
     }
 
-    struct PlaybackShared {
-        clock: Arc<dyn Clock>,
-        state: Mutex<PlaybackQueue>,
-        done_cvar: Condvar,
-        cancelled: AtomicBool,
-    }
+    impl PlaybackShared {
+        fn new(clock: Arc<dyn Clock>) -> Self {
+            Self {
+                clock,
+                ring: SpscRing::new(RING_CAPACITY_SAMPLES),
+                active: AtomicBool::new(false),
+                cancelled: AtomicBool::new(false),
+                onset_slot: AtomicUsize::new(0),
+            }
+        }
 
-    struct PlaybackQueue {
-        samples: VecDeque<f32>,
-        pending_onset: Option<Box<dyn FnOnce(i64) + Send>>,
-        active: bool,
+        fn discard_pending_onset(&self, onset_tx: &mpsc::Sender<OnsetEvent>) {
+            let ptr = self.onset_slot.swap(0, Ordering::AcqRel);
+            if ptr != 0 {
+                let _ = onset_tx.send(OnsetEvent::Discard(ptr));
+            }
+        }
     }
 
     impl CpalHeadphonePlayback {
         pub fn open_default(clock: Arc<dyn Clock>) -> Result<Self> {
-            let shared = Arc::new(PlaybackShared {
-                clock,
-                state: Mutex::new(PlaybackQueue {
-                    samples: VecDeque::new(),
-                    pending_onset: None,
-                    active: false,
-                }),
-                done_cvar: Condvar::new(),
-                cancelled: AtomicBool::new(false),
-            });
+            let shared = Arc::new(PlaybackShared::new(clock));
 
             let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
             let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
+            let (onset_tx, onset_rx) = mpsc::channel::<OnsetEvent>();
+
+            // Non-RT thread that actually invokes (or drops) onset closures.
+            let onset_thread = std::thread::Builder::new()
+                .name("pontevoz-audio-onset".into())
+                .spawn(move || {
+                    while let Ok(event) = onset_rx.recv() {
+                        match event {
+                            OnsetEvent::Fire(ptr, onset_ms) => {
+                                let boxed: Box<Box<dyn FnOnce(i64) + Send>> =
+                                    unsafe { Box::from_raw(ptr as *mut Box<dyn FnOnce(i64) + Send>) };
+                                (*boxed)(onset_ms);
+                            }
+                            OnsetEvent::Discard(ptr) => {
+                                let _boxed: Box<Box<dyn FnOnce(i64) + Send>> =
+                                    unsafe { Box::from_raw(ptr as *mut Box<dyn FnOnce(i64) + Send>) };
+                            }
+                        }
+                    }
+                })
+                .context("spawning onset dispatcher thread")?;
+
             let shared_thread = Arc::clone(&shared);
+            let onset_tx_cb = onset_tx.clone();
 
             let owner_thread = std::thread::Builder::new()
                 .name("pontevoz-audio-out".into())
@@ -64,6 +201,7 @@ mod imp {
 
                         let err_fn = |err| tracing::error!("audio output stream error: {err}");
                         let shared_cb = Arc::clone(&shared_thread);
+                        let onset_tx_stream = onset_tx_cb.clone();
 
                         macro_rules! output_stream {
                             ($sample:ty) => {
@@ -77,6 +215,7 @@ mod imp {
                                             .map_or(0, |d| d.as_millis().min(2000) as i64);
                                         fill_output(
                                             &shared_cb,
+                                            &onset_tx_stream,
                                             data,
                                             channels,
                                             output_sample_rate,
@@ -125,10 +264,14 @@ mod imp {
                 Ok(Ok(sr)) => sr,
                 Ok(Err(msg)) => {
                     let _ = owner_thread.join();
+                    drop(onset_tx);
+                    let _ = onset_thread.join();
                     return Err(anyhow!("{msg}"));
                 }
                 Err(_) => {
                     let _ = owner_thread.join();
+                    drop(onset_tx);
+                    let _ = onset_thread.join();
                     return Err(anyhow!("audio output thread exited unexpectedly"));
                 }
             };
@@ -138,7 +281,19 @@ mod imp {
                 shared,
                 shutdown_tx: Mutex::new(Some(shutdown_tx)),
                 owner_thread: Mutex::new(Some(owner_thread)),
+                onset_tx: Mutex::new(Some(onset_tx)),
+                onset_thread: Mutex::new(Some(onset_thread)),
             })
+        }
+
+        /// Releases a pending onset closure through the dispatcher thread
+        /// (used when playback is cancelled before the first sample played).
+        fn discard_onset(&self) {
+            if let Ok(tx) = self.onset_tx.lock() {
+                if let Some(tx) = tx.as_ref() {
+                    self.shared.discard_pending_onset(tx);
+                }
+            }
         }
     }
 
@@ -155,45 +310,70 @@ mod imp {
                     let _ = handle.join();
                 }
             }
+            // The stream (and the callback's onset-sender clone) is gone with
+            // the owner thread; close the channel so the dispatcher finishes,
+            // then join it.
+            if let Ok(mut tx) = self.onset_tx.lock() {
+                tx.take();
+            }
+            if let Ok(mut th) = self.onset_thread.lock() {
+                if let Some(handle) = th.take() {
+                    let _ = handle.join();
+                }
+            }
         }
     }
 
+    /// CPAL real-time output callback. Lock-free and allocation-free: it only
+    /// moves atomic ring indices, copies samples, and hands the onset closure
+    /// to the dispatcher thread. No mutexes, no I/O, no closures invoked here.
     fn fill_output<T: Sample + FromSample<f32>>(
         shared: &PlaybackShared,
+        onset_tx: &mpsc::Sender<OnsetEvent>,
         out: &mut [T],
         channels: usize,
         sample_rate: u32,
         device_latency_ms: i64,
     ) {
-        let mut onset_to_fire: Option<(Box<dyn FnOnce(i64) + Send>, i64)> = None;
-        let mut finished = false;
+        // Cancelled: emit silence, drop buffered audio and any pending onset.
+        // Draining writes `tail` only, so it stays single-owner (this thread).
+        if shared.cancelled.load(Ordering::Acquire) {
+            for frame in out.chunks_exact_mut(channels) {
+                frame.fill(T::EQUILIBRIUM);
+            }
+            shared.ring.drain();
+            shared.discard_pending_onset(onset_tx);
+            return;
+        }
 
-        {
-            let mut q = shared.state.lock().unwrap();
-            for (index, frame) in out.chunks_exact_mut(channels).enumerate() {
-                let sample = if let Some(sample) = q.samples.pop_front() {
-                    if let Some(cb) = q.pending_onset.take() {
-                        let offset_ms = index as i64 * 1000 / i64::from(sample_rate.max(1));
-                        onset_to_fire =
-                            Some((cb, shared.clock.now_ms() + device_latency_ms + offset_ms));
+        let mut onset_fired = false;
+        for (index, frame) in out.chunks_exact_mut(channels).enumerate() {
+            let sample = match shared.ring.pop() {
+                Some(sample) => {
+                    if !onset_fired {
+                        onset_fired = true;
+                        // Claim the one-shot onset closure and hand it to the
+                        // non-RT dispatcher; running it here could lock,
+                        // serialize JSON, write to disk and repaint.
+                        let ptr = shared.onset_slot.swap(0, Ordering::AcqRel);
+                        if ptr != 0 {
+                            let offset_ms = index as i64 * 1000 / i64::from(sample_rate.max(1));
+                            let onset_ms = shared.clock.now_ms() + device_latency_ms + offset_ms;
+                            let _ = onset_tx.send(OnsetEvent::Fire(ptr, onset_ms));
+                        }
                     }
                     T::from_sample(sample.clamp(-1.0, 1.0 - f32::EPSILON))
-                } else {
-                    T::EQUILIBRIUM
-                };
-                frame.fill(sample);
-            }
-            if q.active && q.samples.is_empty() {
-                q.active = false;
-                finished = true;
-            }
+                }
+                None => T::EQUILIBRIUM,
+            };
+            frame.fill(sample);
         }
 
-        if let Some((cb, onset_ms)) = onset_to_fire {
-            cb(onset_ms);
-        }
-        if finished {
-            shared.done_cvar.notify_all();
+        // Completion: the producer sets `active` only after every sample is
+        // pushed (release), so an empty ring while active means the utterance
+        // finished. play_blocking observes the flip; no condvar needed.
+        if shared.active.load(Ordering::Acquire) && shared.ring.is_empty() {
+            shared.active.store(false, Ordering::Release);
         }
     }
 
@@ -213,31 +393,47 @@ mod imp {
                 resample_mono(&audio.samples, audio.sample_rate, self.output_sample_rate);
             audio.wipe();
 
-            let mut q = self.shared.state.lock().unwrap();
-            if self.shared.cancelled.load(Ordering::SeqCst) {
-                return Ok(());
-            }
-            q.samples.clear();
-            q.samples.extend(resampled);
-            q.pending_onset = Some(on_onset);
-            q.active = true;
+            // Install the one-shot onset closure before any sample becomes
+            // audible. Sequential dispatch guarantees the previous utterance's
+            // onset was already claimed; the defensive discard covers a dead
+            // stream leaving a stale closure behind.
+            self.discard_onset();
+            self.shared.onset_slot.store(
+                Box::into_raw(Box::new(on_onset)) as usize,
+                Ordering::Release,
+            );
 
-            while q.active && !self.shared.cancelled.load(Ordering::SeqCst) {
-                q = self.shared.done_cvar.wait(q).unwrap();
+            // Stream samples into the lock-free ring. The audio thread never
+            // waits on us; utterances longer than the ring simply run ahead.
+            for sample in resampled {
+                while !self.shared.ring.push(sample) {
+                    if self.shared.cancelled.load(Ordering::Acquire) {
+                        self.discard_onset();
+                        return Ok(());
+                    }
+                    sleep(Duration::from_millis(1));
+                }
+            }
+
+            self.shared.active.store(true, Ordering::Release);
+
+            // Wait for playback to finish or be cancelled. The callback only
+            // flips `active`; no lock or condvar is involved on the audio side.
+            while self.shared.active.load(Ordering::Acquire)
+                && !self.shared.cancelled.load(Ordering::Acquire)
+            {
+                sleep(Duration::from_millis(2));
+            }
+            if self.shared.cancelled.load(Ordering::Acquire) {
+                self.discard_onset();
             }
             Ok(())
         }
 
         fn stop_and_flush(&self) {
+            // The audio thread performs the actual drain on its next callback
+            // (cancel path); this thread never touches the ring or the queue.
             self.shared.cancelled.store(true, Ordering::SeqCst);
-            let mut q = self.shared.state.lock().unwrap();
-            for s in &mut q.samples {
-                *s = 0.0;
-            }
-            q.samples.clear();
-            q.pending_onset = None;
-            q.active = false;
-            self.shared.done_cvar.notify_all();
         }
     }
 
@@ -471,6 +667,73 @@ mod imp {
             fn now_ms(&self) -> i64 {
                 1000
             }
+        }
+
+        #[test]
+        fn spsc_ring_push_pop_and_capacity() {
+            let ring = SpscRing::new(4);
+            assert!(ring.is_empty());
+            assert!(ring.push(1.0));
+            assert!(ring.push(2.0));
+            assert!(ring.push(3.0));
+            assert!(ring.push(4.0));
+            assert!(!ring.push(5.0), "ring must report full at capacity");
+            assert!(!ring.is_empty());
+            assert_eq!(ring.pop(), Some(1.0));
+            assert!(ring.push(5.0), "space freed by pop");
+            assert_eq!(ring.pop(), Some(2.0));
+            assert_eq!(ring.pop(), Some(3.0));
+            assert_eq!(ring.pop(), Some(4.0));
+            assert_eq!(ring.pop(), Some(5.0));
+            assert_eq!(ring.pop(), None);
+            assert!(ring.is_empty());
+        }
+
+        #[test]
+        fn spsc_ring_drain_drops_buffered_samples() {
+            let ring = SpscRing::new(8);
+            for i in 0..5 {
+                assert!(ring.push(i as f32));
+            }
+            ring.drain();
+            assert!(ring.is_empty());
+            assert_eq!(ring.pop(), None);
+            assert!(ring.push(9.0), "ring reusable after drain");
+        }
+
+        #[test]
+        fn spsc_ring_survives_concurrent_producer_and_consumer() {
+            let ring = Arc::new(SpscRing::new(1024));
+            const TOTAL: usize = 200_000;
+            let producer_ring = Arc::clone(&ring);
+            let producer = std::thread::spawn(move || {
+                let mut pushed = 0usize;
+                let mut value = 0f32;
+                while pushed < TOTAL {
+                    if producer_ring.push(value) {
+                        value += 1.0;
+                        pushed += 1;
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+            });
+            let consumer_ring = Arc::clone(&ring);
+            let consumer = std::thread::spawn(move || {
+                let mut received: Vec<f32> = Vec::with_capacity(TOTAL);
+                while received.len() < TOTAL {
+                    match consumer_ring.pop() {
+                        Some(sample) => received.push(sample),
+                        None => std::thread::yield_now(),
+                    }
+                }
+                received
+            });
+            producer.join().unwrap();
+            let received = consumer.join().unwrap();
+            assert_eq!(received.len(), TOTAL);
+            assert!(received.iter().zip(0..TOTAL).all(|(s, i)| *s == i as f32));
+            assert!(ring.is_empty());
         }
 
         #[test]

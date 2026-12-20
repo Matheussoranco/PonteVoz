@@ -39,7 +39,7 @@ Microphone (16 kHz mono PCM, 80 ms frames)
 - `crates/core` — Pure Rust session state machine, streaming `PhraseCommitter`, `Unclear` speech gate, `PlaybackScheduler` (staleness + onset alignment), and privacy-enforcing `LiveSession` (zero disk persistence, in-memory zeroing on Stop, strictly numeric `MetricsEvent`). Zero native dependencies; 100% deterministic unit & integration tests.
 - `crates/runtime` — Native ONNX / `sherpa-onnx` v2.0.3 integration (`csrc/sherpa_bridge.c` + `ort` dynamic loader sharing `libonnxruntime`), offline `ModelBundle` verifier, C ABI (`include/live_translator.h`), and Android JNI bridge (`--features android-jni`).
 - `crates/cli` — Headless deterministic WAV-seam benchmark & fixture generator (`check`, `probe-text`, `gen-fixture`, `bench-wav`).
-- `crates/desktop` — Standalone native Windows 11 & Linux GUI app (`eframe`/`egui` + `cpal` WASAPI/PipeWire/ALSA audio I/O with callback-level onset timestamping).
+- `crates/desktop` — Standalone native Windows 11 & Linux GUI app (`eframe`/`egui` + `cpal` WASAPI/ALSA audio I/O; onset timestamps computed in the callback and dispatched to a non-RT thread for safe onset callbacks).
 - `android/` — Standalone Android app (Kotlin + Jetpack Compose + `TranslationService` microphone foreground service + wake lock for screen-locked operation + `AudioRecord`/`AudioTrack` onset alignment + self-contained one-time model setup).
 - `tools/` — Python tooling:
   - `tools/download_models.py` — Downloads prebuilt `sherpa-onnx` libraries and verifies offline ONNX models + `models/manifest.json`.
@@ -65,7 +65,7 @@ Microphone (16 kHz mono PCM, 80 ms frames)
 ### Unclear Speech Rule
 - Speech segments are judged unclear if:
   1. VAD detected speech for at least `min_unclear_speech_ms` (`600 ms`) and ASR produced zero committed words (with a 900 ms trailing-reverb guard after a fresh commit); OR
-  2. Speech RMS loudness is below `min_speech_rms_db` (`-48 dBFS`), ASR confidence is below `min_asr_confidence` (`0.30`), or output is non-lexical noise/repetition.
+  2. Speech RMS loudness is below `min_speech_rms_db` (`-48 dBFS`), or output is non-lexical noise/repetition.
 - **Action:** Displays a brief visual marker (`"Couldn't hear clearly"`), produces **no spoken guess and no spoken warning**, increments `unclear_misses` separately from `stale_audio_drops`, and immediately resumes normal aligned captions & audio on the next intelligible phrase.
 
 ### Privacy & Stop Guarantee
@@ -95,9 +95,9 @@ On a Windows 11 x64 machine with Rust MSVC toolchain + Python 3 (uses built-in W
 python tools\download_models.py --libs win-x64 --asr kroko_64l --tts supertonic
 cargo build --release -p live-translator-desktop -p live-translator-cli
 copy third_party\sherpa-onnx-win-x64\lib\*.dll target\release\
-.\target\release\live-translator-desktop.exe models
+.\target\release\PonteVoz.exe models
 ```
-After `download_models.py` reports `Offline Ready`, disable Wi-Fi/Ethernet and cold-launch `live-translator-desktop.exe`.
+After `download_models.py` reports `Offline Ready`, disable Wi-Fi/Ethernet and cold-launch `PonteVoz.exe`.
 
 ### Android (Entry-Level Phone, Standalone)
 Requires Android NDK + `cargo-ndk` + Gradle/Android Studio:

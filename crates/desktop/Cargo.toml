@@ -19,6 +19,8 @@ cpal = { version = "0.15", optional = true }
 eframe = "0.31"
 live-translator-core = { path = "../core" }
 live-translator-runtime = { path = "../runtime" }
+# Already in the build graph via ureq → rustls; used only for model SHA-256 pins.
+ring = "0.17"
 serde_json.workspace = true
 tar = "0.4"
 tracing.workspace = true

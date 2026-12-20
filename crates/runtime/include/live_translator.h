@@ -23,6 +23,11 @@ typedef void (*LtUiCallback)(
     int64_t timestamp_ms,
     const char *text_utf8);
 
+/* Fires once when the first sample of an utterance becomes audible. The engine
+ * transfers ownership of `onset_ctx` to the play callback: the platform must
+ * invoke `onset_cb(onset_ctx, onset_ms)` exactly once, OR — if playback is
+ * cancelled/fails and the callback will never fire — call
+ * `lt_drop_onset(onset_ctx)` exactly once. Never both, never zero times. */
 typedef void (*LtOnsetCallback)(void *onset_ctx, int64_t actual_onset_ms);
 
 typedef int32_t (*LtPlayAudioCallback)(
@@ -59,10 +64,19 @@ LtEngine *lt_engine_create(
 
 uint64_t lt_engine_start(LtEngine *engine);
 
+/* Pushes one captured 16 kHz mono frame. `frame_age_ms` is how old the frame is
+ * at capture time (capture lag, ms); the engine stamps the frame with its true
+ * capture instant (now - frame_age_ms) so latency is measured honestly. Pass 0
+ * if the platform cannot report capture lag. */
 int32_t lt_engine_push_audio(
     LtEngine *engine,
     const float *samples_16k,
-    int32_t sample_count);
+    int32_t sample_count,
+    int64_t frame_age_ms);
+
+/* Frees an onset context handed to a LtPlayAudioCallback that will never fire.
+ * See the LtOnsetCallback ownership contract above. */
+void lt_drop_onset(void *onset_ctx);
 
 void lt_engine_stop(LtEngine *engine);
 
