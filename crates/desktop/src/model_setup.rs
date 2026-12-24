@@ -13,19 +13,48 @@ const SUPERTONIC_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/dow
 // silently installing different weights. Files without a pin (none in the
 // default set) are installed unverified.
 const EXPECTED_SHA256: &[(&str, &str)] = &[
-    ("vad/silero_vad.int8.onnx", "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20"),
-    ("enhance/gtcrn_simple.onnx", "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534"),
-    ("asr/kroko_64l/encoder.int8.onnx", "a3b9fa84fdea2c562e2370c0a758babdfe9dbb58a9fc283a6fe39bbc93fd8b5f"),
-    ("asr/kroko_64l/decoder.int8.onnx", "b18f935596352cbf21665cad54b29bc2145522972c094dc5c2a8f4add8bf0818"),
-    ("asr/kroko_64l/joiner.int8.onnx", "b247fb370a722263696184dc55f90e3d05d2fb9d9cb182ffebb138b0c98f11db"),
-    ("asr/kroko_64l/tokens.txt", "e9b9b588c138558388c9a53385007082f58130a0ceddce8df6a4aed032162b3f"),
-    ("mt/optima-pt-en/config.json", "df1876a346b1852ef4590bc74c6e180eb2ba10193cf2bded24c31876f357d83c"),
-    ("mt/optima-pt-en/tokenizer.json", "34979cc78f4dfa92f7b39ad8f0d4068dc7d1be61940f09db5ac77818e013bd99"),
-    ("mt/optima-pt-en/onnx/encoder_model_quantized.onnx", "13750ba31ee80c88f6bbb28aa03320674c50394efb95f791d5c4f5c8894232bf"),
-    ("mt/optima-pt-en/onnx/decoder_model_merged_quantized.onnx", "f056609eacc1bc75f907ec1c4ab43f93783ce30ef5641b6641dbb8cf321ddb01"),
+    (
+        "vad/silero_vad.int8.onnx",
+        "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20",
+    ),
+    (
+        "enhance/gtcrn_simple.onnx",
+        "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
+    ),
+    (
+        "asr/kroko_64l/encoder.int8.onnx",
+        "a3b9fa84fdea2c562e2370c0a758babdfe9dbb58a9fc283a6fe39bbc93fd8b5f",
+    ),
+    (
+        "asr/kroko_64l/decoder.int8.onnx",
+        "b18f935596352cbf21665cad54b29bc2145522972c094dc5c2a8f4add8bf0818",
+    ),
+    (
+        "asr/kroko_64l/joiner.int8.onnx",
+        "b247fb370a722263696184dc55f90e3d05d2fb9d9cb182ffebb138b0c98f11db",
+    ),
+    (
+        "asr/kroko_64l/tokens.txt",
+        "e9b9b588c138558388c9a53385007082f58130a0ceddce8df6a4aed032162b3f",
+    ),
+    (
+        "mt/optima-pt-en/config.json",
+        "df1876a346b1852ef4590bc74c6e180eb2ba10193cf2bded24c31876f357d83c",
+    ),
+    (
+        "mt/optima-pt-en/tokenizer.json",
+        "34979cc78f4dfa92f7b39ad8f0d4068dc7d1be61940f09db5ac77818e013bd99",
+    ),
+    (
+        "mt/optima-pt-en/onnx/encoder_model_quantized.onnx",
+        "13750ba31ee80c88f6bbb28aa03320674c50394efb95f791d5c4f5c8894232bf",
+    ),
+    (
+        "mt/optima-pt-en/onnx/decoder_model_merged_quantized.onnx",
+        "f056609eacc1bc75f907ec1c4ab43f93783ce30ef5641b6641dbb8cf321ddb01",
+    ),
 ];
 
-// SHA-256 of the Supertonic voice-pack tarball (keyed by its file name).
 const SUPERTONIC_TAR_SHA256: &str =
     "8c74359f63edd5045d47747f65331f0f6dbcbc91d7e898dd756d631295fe3259";
 
@@ -38,7 +67,8 @@ fn expected_sha256_for(rel: &str) -> Option<&'static str> {
 
 fn sha256_file(path: &Path) -> Result<String> {
     use ring::digest::{Context, SHA256};
-    let file = File::open(path).with_context(|| format!("opening {} for hashing", path.display()))?;
+    let file =
+        File::open(path).with_context(|| format!("opening {} for hashing", path.display()))?;
     let mut reader = std::io::BufReader::new(file);
     let mut ctx = Context::new(&SHA256);
     let mut buf = [0u8; 64 * 1024];
@@ -50,11 +80,7 @@ fn sha256_file(path: &Path) -> Result<String> {
         ctx.update(&buf[..n]);
     }
     let digest = ctx.finish();
-    Ok(digest
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
@@ -163,7 +189,6 @@ where
             on_progress(msg, step_base + frac / total_steps);
         })?;
 
-        // Fresh download: verify against pin before accepting.
         if let Some(expected) = expected_sha256_for(rel) {
             verify_sha256(&dest, expected)?;
         }
@@ -192,7 +217,6 @@ where
             on_progress(msg, step_base + frac / total_steps);
         })?;
 
-        // Verify the Supertonic tarball against its pin before extraction.
         verify_sha256(&archive, SUPERTONIC_TAR_SHA256)?;
 
         on_progress(

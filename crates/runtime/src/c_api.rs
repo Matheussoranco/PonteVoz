@@ -6,7 +6,7 @@ use live_translator_core::{
     AudioChunk, AudioPlayback, Clock, CoreError, LiveSession, MetricsEvent, MetricsSink,
     SessionConfig, SessionState, SystemClock, UiEvent, UiSink,
 };
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -69,8 +69,6 @@ struct CallbackPlayback {
 unsafe impl Send for CallbackPlayback {}
 unsafe impl Sync for CallbackPlayback {}
 
-/// Frees an onset context box without invoking the closure (used when the
-/// platform will never fire the callback).
 fn drop_onset_ctx(onset_ctx: *mut c_void) {
     if onset_ctx.is_null() {
         return;
@@ -196,10 +194,10 @@ unsafe impl Sync for CallbackMetrics {}
 impl MetricsSink for CallbackMetrics {
     fn record(&self, event: MetricsEvent) {
         let Some(cb) = self.cb else { return };
-        if let Ok(line) = serde_json::to_string(&event) {
-            if let Ok(c) = CString::new(line) {
-                cb(self.user_data as *mut c_void, c.as_ptr());
-            }
+        if let Ok(line) = serde_json::to_string(&event)
+            && let Ok(c) = CString::new(line)
+        {
+            cb(self.user_data as *mut c_void, c.as_ptr());
         }
     }
 }
@@ -226,8 +224,10 @@ pub extern "C" fn lt_check_offline_ready(
     }
 }
 
+/// # Safety
+/// `config` must be null or point to a valid `LtEngineConfig` whose non-null string fields are NUL-terminated UTF-8.
 #[unsafe(no_mangle)]
-pub extern "C" fn lt_engine_create(
+pub unsafe extern "C" fn lt_engine_create(
     config: *const LtEngineConfig,
     play_cb: LtPlayAudioCallback,
     stop_cb: LtStopAudioCallback,
@@ -340,16 +340,20 @@ pub extern "C" fn lt_engine_create(
     Box::into_raw(Box::new(LtEngine { session, clock }))
 }
 
+/// # Safety
+/// `engine` must be null or a live pointer returned by `lt_engine_create`.
 #[unsafe(no_mangle)]
-pub extern "C" fn lt_engine_start(engine: *mut LtEngine) -> u64 {
+pub unsafe extern "C" fn lt_engine_start(engine: *mut LtEngine) -> u64 {
     if engine.is_null() {
         return 0;
     }
     unsafe { (*engine).session.start() }
 }
 
+/// # Safety
+/// `engine` must be null or a live pointer returned by `lt_engine_create`, and `samples_16k` must be valid for `sample_count` floats when non-null.
 #[unsafe(no_mangle)]
-pub extern "C" fn lt_engine_push_audio(
+pub unsafe extern "C" fn lt_engine_push_audio(
     engine: *mut LtEngine,
     samples_16k: *const f32,
     sample_count: i32,
@@ -381,8 +385,10 @@ pub unsafe extern "C" fn lt_drop_onset(onset_ctx: *mut c_void) {
     drop_onset_ctx(onset_ctx);
 }
 
+/// # Safety
+/// `engine` must be null or a live pointer returned by `lt_engine_create`.
 #[unsafe(no_mangle)]
-pub extern "C" fn lt_engine_stop(engine: *mut LtEngine) {
+pub unsafe extern "C" fn lt_engine_stop(engine: *mut LtEngine) {
     if engine.is_null() {
         return;
     }
@@ -391,16 +397,20 @@ pub extern "C" fn lt_engine_stop(engine: *mut LtEngine) {
     }
 }
 
+/// # Safety
+/// `engine` must be null or a live pointer returned by `lt_engine_create`.
 #[unsafe(no_mangle)]
-pub extern "C" fn lt_engine_now_ms(engine: *const LtEngine) -> i64 {
+pub unsafe extern "C" fn lt_engine_now_ms(engine: *const LtEngine) -> i64 {
     if engine.is_null() {
         return 0;
     }
     unsafe { (*engine).clock.now_ms() }
 }
 
+/// # Safety
+/// `engine` must be null or a live pointer returned by `lt_engine_create`, and must not be used again after this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn lt_engine_destroy(engine: *mut LtEngine) {
+pub unsafe extern "C" fn lt_engine_destroy(engine: *mut LtEngine) {
     if engine.is_null() {
         return;
     }

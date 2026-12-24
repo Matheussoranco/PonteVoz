@@ -8,5 +8,5 @@ pub mod tts;
 
 pub use asr::{AsrRuntimeConfig, SherpaStreamingAsr};
 pub use model_store::{AsrModelPaths, ModelBundle, OfflineReadiness, TtsModelPaths};
-pub use translator::{ensure_ort_initialized, MtRuntimeConfig, OptimaMtTranslator};
+pub use translator::{MtRuntimeConfig, OptimaMtTranslator, ensure_ort_initialized};
 pub use tts::{SherpaSynthesizer, TtsRuntimeConfig};

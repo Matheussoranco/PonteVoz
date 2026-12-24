@@ -95,10 +95,8 @@ class AudioEngine(private val engineHandleProvider: () -> Long) {
         }
         playbackCancelled.set(false)
 
-        // The track lives in a nullable var assigned inside the try so the
-        // finally block can release it — and, critically, drop the native onset
-        // pointer — even when AudioTrack.Builder().build() throws. Previously
-        // build() ran before the try, so an exception there leaked onsetPtr.
+        // Assigned inside try so finally still releases the track and drops
+        // onsetPtr if AudioTrack.Builder().build() throws.
         var track: AudioTrack? = null
         var onsetConsumed = false
         val ts = AudioTimestamp()

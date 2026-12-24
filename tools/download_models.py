@@ -38,15 +38,12 @@ TTS_VOICES = {
 # Models outside the default profiles (kroko_128l, nemotron, vits-ljs,
 # supertonic3) have no pin yet and are installed unverified.
 EXPECTED_SHA256 = {
-    # ASR — hudaiapa88/sherpa-stt-onnx (HuggingFace resolve/main)
     "asr/kroko_64l/encoder.int8.onnx": "a3b9fa84fdea2c562e2370c0a758babdfe9dbb58a9fc283a6fe39bbc93fd8b5f",
     "asr/kroko_64l/decoder.int8.onnx": "b18f935596352cbf21665cad54b29bc2145522972c094dc5c2a8f4add8bf0818",
     "asr/kroko_64l/joiner.int8.onnx": "b247fb370a722263696184dc55f90e3d05d2fb9d9cb182ffebb138b0c98f11db",
     "asr/kroko_64l/tokens.txt": "e9b9b588c138558388c9a53385007082f58130a0ceddce8df6a4aed032162b3f",
-    # VAD / speech enhancement — sherpa-onnx GitHub releases
     "vad/silero_vad.int8.onnx": "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20",
     "enhance/gtcrn_simple.onnx": "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
-    # MT — OptimaMT/pt-en (HuggingFace resolve/main)
     "mt/optima-pt-en/config.json": "df1876a346b1852ef4590bc74c6e180eb2ba10193cf2bded24c31876f357d83c",
     "mt/optima-pt-en/generation_config.json": "b743baabb7da4c1a2f19fe558bd6b4c0c7c3b0762fcb5ca7a48fe5a2c2219803",
     "mt/optima-pt-en/tokenizer.json": "34979cc78f4dfa92f7b39ad8f0d4068dc7d1be61940f09db5ac77818e013bd99",
@@ -59,7 +56,6 @@ EXPECTED_SHA256 = {
     "mt/optima-pt-en/onnx/decoder_model_merged_quantized.onnx": "f056609eacc1bc75f907ec1c4ab43f93783ce30ef5641b6641dbb8cf321ddb01",
 }
 
-# Archive-level pins for downloaded tarballs (keyed by file name).
 EXPECTED_ARCHIVE_SHA256 = {
     f"sherpa-onnx-{SHERPA_VERSION}-linux-x64-shared-lib.tar.bz2": "898e710a00ae0ed64e82d8696f65e40969e18c65e664b41fa80c52c4d865bd33",
     f"sherpa-onnx-{SHERPA_VERSION}-win-x64-shared-MD-Release-lib.tar.bz2": "4c5f21e6c72ae45cb66138bfe953f573413461a2d45553baf7843f3bec1db288",
@@ -129,15 +125,12 @@ def download_file(url: str, dest: Path, force: bool = False, expected_sha256: st
         sys.stdout.write("\n")
 
     if expected_sha256 is not None:
-        # Verify the temporary file before it takes the place of the real one.
         verify_sha256(tmp, expected_sha256)
     tmp.replace(dest)
     return dest
 
 
 def _safe_extractall_fallback(tf: tarfile.TarFile, dest_dir: Path) -> None:
-    """Extraction for Pythons without tarfile filter support: reject absolute
-    paths, traversal and every link before extracting anything."""
     for member in tf.getmembers():
         name = member.name
         if name.startswith("/") or ".." in Path(name).parts:
@@ -159,11 +152,8 @@ def extract_tar_bz2(archive: Path, dest_dir: Path, marker_file: str | None = Non
             # out-of-tree links (Python >= 3.12, backported to 3.10.12+).
             tf.extractall(dest_dir, filter="data")
         except TypeError:
-            # Python without filter support: manual pre-flight check.
             _safe_extractall_fallback(tf, dest_dir)
         except tarfile.TarError as e:
-            # 'data' filter rejected an entry (traversal / link / absolute
-            # path). Fail closed with a clear message.
             raise RuntimeError(f"unsafe tar archive {archive.name}: {e}") from e
 
 

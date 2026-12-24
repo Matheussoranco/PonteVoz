@@ -15,7 +15,7 @@ use live_translator_runtime::{
 };
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 struct UiState {
@@ -117,12 +117,11 @@ impl MetricsSink for DesktopSink {
                 st.counters.mid_turn_spoken += 1;
             }
         }
-        if let Ok(mut guard) = self.metrics_file.lock() {
-            if let Some(f) = guard.as_mut() {
-                if let Ok(line) = serde_json::to_string(&event) {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
+        if let Ok(mut guard) = self.metrics_file.lock()
+            && let Some(f) = guard.as_mut()
+            && let Ok(line) = serde_json::to_string(&event)
+        {
+            let _ = writeln!(f, "{line}");
         }
         self.ctx.request_repaint();
     }
@@ -238,10 +237,10 @@ impl PonteVozApp {
                 let trimmed = self.metrics_path_input.trim();
                 if !trimmed.is_empty() {
                     let path = PathBuf::from(trimmed);
-                    if let Some(parent) = path.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            std::fs::create_dir_all(parent)?;
-                        }
+                    if let Some(parent) = path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent)?;
                     }
                     *f_guard = Some(
                         OpenOptions::new()
@@ -282,8 +281,10 @@ impl PonteVozApp {
                 Arc::clone(&self.clock) as Arc<dyn Clock>,
             )?);
 
-            let mut scfg = SessionConfig::default();
-            scfg.stale_cutoff_ms = self.stale_cutoff_ms;
+            let scfg = SessionConfig {
+                stale_cutoff_ms: self.stale_cutoff_ms,
+                ..Default::default()
+            };
 
             let session = Arc::new(LiveSession::new(
                 scfg,
@@ -600,7 +601,7 @@ impl eframe::App for PonteVozApp {
     }
 }
 
-fn probe_readiness(models_dir: &PathBuf) -> OfflineReadiness {
+fn probe_readiness(models_dir: &Path) -> OfflineReadiness {
     ModelBundle::discover(models_dir, None)
         .map(|b| b.check_readiness())
         .unwrap_or_else(|e| OfflineReadiness {
@@ -615,20 +616,21 @@ fn default_models_dir() -> PathBuf {
     if let Some(arg) = std::env::args().nth(1) {
         return PathBuf::from(arg);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let beside_exe = exe_dir.join("models");
-            if beside_exe.exists() {
-                return beside_exe;
-            }
-            if let Ok(test) = std::fs::create_dir_all(&beside_exe) {
-                let _ = test;
-                return beside_exe;
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let beside_exe = exe_dir.join("models");
+        if beside_exe.exists() {
+            return beside_exe;
+        }
+        if std::fs::create_dir_all(&beside_exe).is_ok() {
+            return beside_exe;
         }
     }
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(local_app_data).join("PonteVoz").join("models");
+        return PathBuf::from(local_app_data)
+            .join("PonteVoz")
+            .join("models");
     }
     PathBuf::from("models")
 }

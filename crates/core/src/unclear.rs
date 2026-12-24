@@ -6,11 +6,7 @@ pub enum ClarityVerdict {
     Unclear(UnclearReasonCode),
 }
 
-pub fn assess_phrase_clarity(
-    pt_text: &str,
-    rms_db: f32,
-    config: &SessionConfig,
-) -> ClarityVerdict {
+pub fn assess_phrase_clarity(pt_text: &str, rms_db: f32, config: &SessionConfig) -> ClarityVerdict {
     let trimmed = pt_text.trim();
     if trimmed.is_empty() {
         return ClarityVerdict::Unclear(UnclearReasonCode::EmptyTranscript);
@@ -46,10 +42,11 @@ fn is_non_lexical_noise(text: &str) -> bool {
         .filter(|c| c.is_alphabetic())
         .flat_map(|c| c.to_lowercase())
         .collect();
-    if let Some(&first) = lower.first() {
-        if lower.len() >= 3 && lower.iter().all(|&c| c == first) {
-            return true;
-        }
+    if let Some(&first) = lower.first()
+        && lower.len() >= 3
+        && lower.iter().all(|&c| c == first)
+    {
+        return true;
     }
 
     false

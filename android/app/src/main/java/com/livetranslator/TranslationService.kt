@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.io.File
 import java.util.concurrent.Executors
 
 enum class CaptionItemKind { SPOKEN, STALE_SKIPPED, UNCLEAR_MARKER }
@@ -147,8 +146,6 @@ class TranslationService : Service(), NativeBridge.Callback {
             acquire(2 * 60 * 60 * 1000L)
         }
 
-        // Loads the full offline model suite (~350 MB): strictly off the main
-        // thread, or the service ANRs while the weights are read.
         val handle = NativeBridge.nativeCreate(
             modelsDir = modelsDir.absolutePath,
             asrProfile = "kroko_64l",
@@ -174,7 +171,6 @@ class TranslationService : Service(), NativeBridge.Callback {
         NativeBridge.nativeStart(handle)
         try {
             audioEngine.startCapture(onError = { message ->
-                // Microphone failure: tear down on the lifecycle thread too.
                 runCatching {
                     lifecycleExecutor.execute {
                         stopSessionInternal(message)
@@ -265,10 +261,6 @@ class TranslationService : Service(), NativeBridge.Callback {
             }
 
             NativeBridge.UI_SESSION_CLEARED -> {
-                // Session wiped (Stop & Clear): reset captions and the listening
-                // flag. There is no error to carry here — the previous code
-                // referenced an `error` that does not exist in this scope, which
-                // broke compilation of the whole Android module.
                 _uiState.value = SessionUiSnapshot(listening = false)
             }
         }

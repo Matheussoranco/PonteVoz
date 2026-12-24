@@ -60,15 +60,14 @@ fn load_marian_tokenizer(path: &Path) -> Result<Tokenizer> {
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let mut val: serde_json::Value =
         serde_json::from_str(&raw).context("parsing tokenizer.json")?;
-    if let Some(norm) = val.get("normalizer").and_then(|v| v.as_object()) {
-        if norm.get("type").and_then(|v| v.as_str()) == Some("Precompiled")
-            && norm
-                .get("precompiled_charsmap")
-                .map(|v| v.is_null())
-                .unwrap_or(false)
-        {
-            val["normalizer"] = serde_json::Value::Null;
-        }
+    if let Some(norm) = val.get("normalizer").and_then(|v| v.as_object())
+        && norm.get("type").and_then(|v| v.as_str()) == Some("Precompiled")
+        && norm
+            .get("precompiled_charsmap")
+            .map(|v| v.is_null())
+            .unwrap_or(false)
+    {
+        val["normalizer"] = serde_json::Value::Null;
     }
     let patched = serde_json::to_vec(&val)?;
     Tokenizer::from_bytes(&patched)
@@ -224,8 +223,6 @@ impl OptimaMtTranslator {
                 if tok_id == pad_id {
                     continue;
                 }
-                // Repetition penalty: suppress tokens already emitted so greedy
-                // decoding cannot lock into a loop until max_new_tokens.
                 let penalized = if seen_tokens[tok_id] != 0 {
                     if val > 0.0 {
                         val / repetition_penalty
@@ -307,12 +304,12 @@ fn find_bundled_ort_dylib() -> Option<PathBuf> {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     const LIB_NAME: &str = "libonnxruntime.so";
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join(LIB_NAME);
-            if p.exists() {
-                return Some(p);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let p = dir.join(LIB_NAME);
+        if p.exists() {
+            return Some(p);
         }
     }
 

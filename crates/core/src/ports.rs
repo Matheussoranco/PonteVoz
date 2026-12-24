@@ -26,7 +26,11 @@ pub struct AsrStepOutput {
 }
 
 pub trait StreamingAsr: Send {
-    fn accept_audio(&mut self, samples_16k: &[f32], frame_end_ms: i64) -> Result<AsrStepOutput, CoreError>;
+    fn accept_audio(
+        &mut self,
+        samples_16k: &[f32],
+        frame_end_ms: i64,
+    ) -> Result<AsrStepOutput, CoreError>;
     fn reset(&mut self);
 }
 

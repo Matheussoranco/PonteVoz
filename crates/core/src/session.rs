@@ -8,7 +8,7 @@ use crate::types::{
     SessionState, UiEvent, UnclearReasonCode,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 pub struct LiveSession {
@@ -210,10 +210,10 @@ impl LiveSession {
                             utt.audio.wipe();
                             break;
                         }
-                        if let Err(err) = scheduler.dispatch_utterance(utt) {
-                            if !matches!(err, CoreError::NotListening) {
-                                tracing::warn!("playback error: {err}");
-                            }
+                        if let Err(err) = scheduler.dispatch_utterance(utt)
+                            && !matches!(err, CoreError::NotListening)
+                        {
+                            tracing::warn!("playback error: {err}");
                         }
                     }
                 })

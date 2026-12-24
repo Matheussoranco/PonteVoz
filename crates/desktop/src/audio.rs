@@ -160,20 +160,21 @@ mod imp {
             let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
             let (onset_tx, onset_rx) = mpsc::channel::<OnsetEvent>();
 
-            // Non-RT thread that actually invokes (or drops) onset closures.
             let onset_thread = std::thread::Builder::new()
                 .name("pontevoz-audio-onset".into())
                 .spawn(move || {
                     while let Ok(event) = onset_rx.recv() {
                         match event {
                             OnsetEvent::Fire(ptr, onset_ms) => {
-                                let boxed: Box<Box<dyn FnOnce(i64) + Send>> =
-                                    unsafe { Box::from_raw(ptr as *mut Box<dyn FnOnce(i64) + Send>) };
+                                let boxed: Box<Box<dyn FnOnce(i64) + Send>> = unsafe {
+                                    Box::from_raw(ptr as *mut Box<dyn FnOnce(i64) + Send>)
+                                };
                                 (*boxed)(onset_ms);
                             }
                             OnsetEvent::Discard(ptr) => {
-                                let _boxed: Box<Box<dyn FnOnce(i64) + Send>> =
-                                    unsafe { Box::from_raw(ptr as *mut Box<dyn FnOnce(i64) + Send>) };
+                                let _boxed: Box<Box<dyn FnOnce(i64) + Send>> = unsafe {
+                                    Box::from_raw(ptr as *mut Box<dyn FnOnce(i64) + Send>)
+                                };
                             }
                         }
                     }
@@ -286,13 +287,11 @@ mod imp {
             })
         }
 
-        /// Releases a pending onset closure through the dispatcher thread
-        /// (used when playback is cancelled before the first sample played).
         fn discard_onset(&self) {
-            if let Ok(tx) = self.onset_tx.lock() {
-                if let Some(tx) = tx.as_ref() {
-                    self.shared.discard_pending_onset(tx);
-                }
+            if let Ok(tx) = self.onset_tx.lock()
+                && let Some(tx) = tx.as_ref()
+            {
+                self.shared.discard_pending_onset(tx);
             }
         }
     }
@@ -300,15 +299,15 @@ mod imp {
     impl Drop for CpalHeadphonePlayback {
         fn drop(&mut self) {
             self.stop_and_flush();
-            if let Ok(mut tx) = self.shutdown_tx.lock() {
-                if let Some(sender) = tx.take() {
-                    let _ = sender.send(());
-                }
+            if let Ok(mut tx) = self.shutdown_tx.lock()
+                && let Some(sender) = tx.take()
+            {
+                let _ = sender.send(());
             }
-            if let Ok(mut th) = self.owner_thread.lock() {
-                if let Some(handle) = th.take() {
-                    let _ = handle.join();
-                }
+            if let Ok(mut th) = self.owner_thread.lock()
+                && let Some(handle) = th.take()
+            {
+                let _ = handle.join();
             }
             // The stream (and the callback's onset-sender clone) is gone with
             // the owner thread; close the channel so the dispatcher finishes,
@@ -316,10 +315,10 @@ mod imp {
             if let Ok(mut tx) = self.onset_tx.lock() {
                 tx.take();
             }
-            if let Ok(mut th) = self.onset_thread.lock() {
-                if let Some(handle) = th.take() {
-                    let _ = handle.join();
-                }
+            if let Ok(mut th) = self.onset_thread.lock()
+                && let Some(handle) = th.take()
+            {
+                let _ = handle.join();
             }
         }
     }
@@ -352,9 +351,6 @@ mod imp {
                 Some(sample) => {
                     if !onset_fired {
                         onset_fired = true;
-                        // Claim the one-shot onset closure and hand it to the
-                        // non-RT dispatcher; running it here could lock,
-                        // serialize JSON, write to disk and repaint.
                         let ptr = shared.onset_slot.swap(0, Ordering::AcqRel);
                         if ptr != 0 {
                             let offset_ms = index as i64 * 1000 / i64::from(sample_rate.max(1));
@@ -403,8 +399,6 @@ mod imp {
                 Ordering::Release,
             );
 
-            // Stream samples into the lock-free ring. The audio thread never
-            // waits on us; utterances longer than the ring simply run ahead.
             for sample in resampled {
                 while !self.shared.ring.push(sample) {
                     if self.shared.cancelled.load(Ordering::Acquire) {
@@ -417,8 +411,6 @@ mod imp {
 
             self.shared.active.store(true, Ordering::Release);
 
-            // Wait for playback to finish or be cancelled. The callback only
-            // flips `active`; no lock or condvar is involved on the audio side.
             while self.shared.active.load(Ordering::Acquire)
                 && !self.shared.cancelled.load(Ordering::Acquire)
             {
@@ -657,6 +649,24 @@ mod imp {
         }
     }
 
+    fn resample_mono(input: &[f32], src_sr: u32, dst_sr: u32) -> Vec<f32> {
+        if src_sr == dst_sr || input.is_empty() || src_sr == 0 || dst_sr == 0 {
+            return input.to_vec();
+        }
+        let ratio = src_sr as f64 / dst_sr as f64;
+        let out_len = ((input.len() as f64) / ratio).floor().max(1.0) as usize;
+        let mut out = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let idx = (pos as usize).min(input.len() - 1);
+            let frac = (pos - idx as f64) as f32;
+            let s0 = input[idx];
+            let s1 = input.get(idx + 1).copied().unwrap_or(s0);
+            out.push(s0 + (s1 - s0) * frac);
+        }
+        out
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -760,30 +770,12 @@ mod imp {
             let mut capture = MicAccum::new(16_000, Arc::new(TestClock), tx);
             let mono = vec![0_i16; MIC_FRAME_SAMPLES];
 
-            capture.push(&mono, 1, |s| f32::from(s), Some(300));
+            capture.push(&mono, 1, f32::from, Some(300));
             assert_eq!(rx.try_recv().unwrap().1, 780);
 
-            capture.push(&mono, 1, |s| f32::from(s), None);
+            capture.push(&mono, 1, f32::from, None);
             assert_eq!(rx.try_recv().unwrap().1, 1000);
         }
-    }
-
-    fn resample_mono(input: &[f32], src_sr: u32, dst_sr: u32) -> Vec<f32> {
-        if src_sr == dst_sr || input.is_empty() || src_sr == 0 || dst_sr == 0 {
-            return input.to_vec();
-        }
-        let ratio = src_sr as f64 / dst_sr as f64;
-        let out_len = ((input.len() as f64) / ratio).floor().max(1.0) as usize;
-        let mut out = Vec::with_capacity(out_len);
-        for i in 0..out_len {
-            let pos = i as f64 * ratio;
-            let idx = (pos as usize).min(input.len() - 1);
-            let frac = (pos - idx as f64) as f32;
-            let s0 = input[idx];
-            let s1 = input.get(idx + 1).copied().unwrap_or(s0);
-            out.push(s0 + (s1 - s0) * frac);
-        }
-        out
     }
 }
 

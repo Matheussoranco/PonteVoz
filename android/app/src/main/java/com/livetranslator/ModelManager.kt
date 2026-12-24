@@ -7,8 +7,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.BufferedInputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -23,7 +21,6 @@ object ModelManager {
     // against its SHA-256 before it is accepted; a mismatch fails setup instead of
     // silently installing different weights. Files without a pin are installed
     // unverified.
-    // `const` is only allowed for primitives/String — this is a plain val.
     private val REQUIRED_SHA256: Map<String, String> = mapOf(
         "vad/silero_vad.int8.onnx" to "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20",
         "enhance/gtcrn_simple.onnx" to "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
@@ -128,7 +125,6 @@ object ModelManager {
             try {
                 onProgress("Downloading $totalSteps/$totalSteps: English voice pack (Supertonic INT8)...")
                 downloadFile(SUPERTONIC_TAR_URL, archive)
-                // Verify the Supertonic tarball against its pin before extraction.
                 verifySha256(archive, SUPERTONIC_TAR_SHA256)
                 onProgress("Extracting English voice pack...")
                 extractTarBz2StripRoot(archive, ttsDir)

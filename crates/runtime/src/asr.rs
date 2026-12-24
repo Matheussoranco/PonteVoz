@@ -1,12 +1,13 @@
 use crate::model_store::ModelBundle;
 use crate::sherpa_ffi::{
-    c_buf_to_string, lt_asr_accept_waveform, lt_asr_create_transducer, lt_asr_decode_ready,
-    lt_asr_destroy, lt_asr_finish_utterance, lt_asr_get_result, lt_asr_get_word_starts, lt_asr_reset, lt_asr_set_stream_option, lt_denoiser_create,
-    lt_denoiser_destroy, lt_denoiser_reset, lt_denoiser_run, lt_vad_accept_and_detected,
-    lt_vad_create, lt_vad_destroy, lt_vad_reset, lt_vad_take_trailing_samples, opt_cstr_ptr, path_to_cstring, take_float_buf,
-    LtAsrHandle, LtDenoiserHandle, LtVadHandle,
+    LtAsrHandle, LtDenoiserHandle, LtVadHandle, c_buf_to_string, lt_asr_accept_waveform,
+    lt_asr_create_transducer, lt_asr_decode_ready, lt_asr_destroy, lt_asr_finish_utterance,
+    lt_asr_get_result, lt_asr_get_word_starts, lt_asr_reset, lt_asr_set_stream_option,
+    lt_denoiser_create, lt_denoiser_destroy, lt_denoiser_reset, lt_denoiser_run,
+    lt_vad_accept_and_detected, lt_vad_create, lt_vad_destroy, lt_vad_reset,
+    lt_vad_take_trailing_samples, opt_cstr_ptr, path_to_cstring, take_float_buf,
 };
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use live_translator_core::unclear::compute_rms_db;
 use live_translator_core::{AsrStepOutput, CoreError, StreamingAsr};
 use std::ffi::CString;
@@ -270,10 +271,10 @@ impl StreamingAsr for SherpaStreamingAsr {
 
 impl SherpaStreamingAsr {
     fn apply_stream_language(&self) {
-        if let Some(lang) = &self.stream_language {
-            if let Ok(key) = CString::new("language") {
-                unsafe { lt_asr_set_stream_option(self.asr, key.as_ptr(), lang.as_ptr()) };
-            }
+        if let Some(lang) = &self.stream_language
+            && let Ok(key) = CString::new("language")
+        {
+            unsafe { lt_asr_set_stream_option(self.asr, key.as_ptr(), lang.as_ptr()) };
         }
     }
 

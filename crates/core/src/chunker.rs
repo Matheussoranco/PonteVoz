@@ -96,10 +96,11 @@ impl PhraseCommitter {
             .len()
             .saturating_sub(self.committed_word_count);
 
-        if !step.is_endpoint && pending_count >= self.config.min_mid_turn_words {
-            if let Some(commit_end_idx) = self.find_mid_turn_split_index() {
-                self.emit_slice(commit_end_idx, step, now_ms, true, &mut out);
-            }
+        if !step.is_endpoint
+            && pending_count >= self.config.min_mid_turn_words
+            && let Some(commit_end_idx) = self.find_mid_turn_split_index()
+        {
+            self.emit_slice(commit_end_idx, step, now_ms, true, &mut out);
         }
 
         let silence_ms = self
@@ -119,30 +120,27 @@ impl PhraseCommitter {
                     .last_commit_ms
                     .map(|t| now_ms.saturating_sub(t) < 900)
                     .unwrap_or(false);
-                if !recently_committed {
-                    if let Some(start_ms) = self.speech_start_ms {
-                        let seg_end = self.last_speech_ms.unwrap_or(now_ms);
-                        let seg_dur = seg_end.saturating_sub(start_ms);
-                        if should_mark_unrecognized_speech(
-                            seg_dur,
-                            self.committed_in_current_segment,
-                            &self.config,
-                        ) {
-                            let seq_id = self.alloc_seq_id();
-                            let reason = if self.segment_peak_rms_db < self.config.min_speech_rms_db
-                            {
-                                UnclearReasonCode::LowSignalRms
-                            } else {
-                                UnclearReasonCode::EmptyTranscript
-                            };
-                            out.push(ChunkerOutput::UnclearSegment {
-                                seq_id,
-                                segment_end_ms: seg_end,
-                                segment_duration_ms: seg_dur,
-                                rms_db: self.segment_peak_rms_db,
-                                reason,
-                            });
-                        }
+                if !recently_committed && let Some(start_ms) = self.speech_start_ms {
+                    let seg_end = self.last_speech_ms.unwrap_or(now_ms);
+                    let seg_dur = seg_end.saturating_sub(start_ms);
+                    if should_mark_unrecognized_speech(
+                        seg_dur,
+                        self.committed_in_current_segment,
+                        &self.config,
+                    ) {
+                        let seq_id = self.alloc_seq_id();
+                        let reason = if self.segment_peak_rms_db < self.config.min_speech_rms_db {
+                            UnclearReasonCode::LowSignalRms
+                        } else {
+                            UnclearReasonCode::EmptyTranscript
+                        };
+                        out.push(ChunkerOutput::UnclearSegment {
+                            seq_id,
+                            segment_end_ms: seg_end,
+                            segment_duration_ms: seg_dur,
+                            rms_db: self.segment_peak_rms_db,
+                            reason,
+                        });
                     }
                 }
             }
@@ -387,9 +385,11 @@ mod tests {
 
     #[test]
     fn commits_mid_turn_without_waiting_for_endpoint_and_avoids_dangling_articles() {
-        let mut cfg = SessionConfig::default();
-        cfg.stability_updates = 2;
-        cfg.max_mid_turn_words = 7;
+        let cfg = SessionConfig {
+            stability_updates: 2,
+            max_mid_turn_words: 7,
+            ..Default::default()
+        };
         let mut committer = PhraseCommitter::new(cfg);
 
         let o1 = committer.on_asr_step(
@@ -499,7 +499,10 @@ mod tests {
         let [ChunkerOutput::CommitPhrase(p)] = out.as_slice() else {
             panic!("expected one mid-turn commit, got {out:?}");
         };
-        assert_eq!(p.source_pt, "porque o cliente pediu uma atualização ainda esta semana");
+        assert_eq!(
+            p.source_pt,
+            "porque o cliente pediu uma atualização ainda esta semana"
+        );
         assert_eq!(p.source_phrase_end_ms, 3250);
     }
 

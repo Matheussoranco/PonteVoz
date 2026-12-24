@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 import statistics
-import sys
 from pathlib import Path
 
 
@@ -94,7 +93,7 @@ def main() -> int:
     caption_cov = ((len(played) + len(stale)) / denom) * 100.0
     total_missed = len(unclear) + silent_misses
 
-    print(f"=== Live Translator Timing & Coverage Report ===")
+    print("=== Live Translator Timing & Coverage Report ===")
     print(f"Device:   {args.device}")
     print(f"Setting:  {args.setting}")
     print(f"Log file: {args.jsonl}")

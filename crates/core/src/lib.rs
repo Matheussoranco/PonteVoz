@@ -210,8 +210,10 @@ mod integration_tests {
         let ui = Arc::new(VecUi::default());
         let playback = Arc::new(RecordingPlayback::new(Arc::clone(&clock), 20, 3500));
 
-        let mut cfg = SessionConfig::default();
-        cfg.stale_cutoff_ms = 2000;
+        let cfg = SessionConfig {
+            stale_cutoff_ms: 2000,
+            ..Default::default()
+        };
 
         let asr = ScriptedAsr::new(vec![
             asr_step("primeira frase", false, true, Some(1000)),

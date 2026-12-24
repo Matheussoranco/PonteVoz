@@ -137,6 +137,8 @@ pub fn c_buf_to_string(buf: &[u8]) -> String {
         .unwrap_or_else(|_| String::from_utf8_lossy(&buf[..nul_pos]).into_owned())
 }
 
+/// # Safety
+/// `ptr` must be null or a buffer allocated by the C bridge (`malloc`) with at least `len` initialized `f32` elements, and must not be freed elsewhere.
 pub unsafe fn take_float_buf(ptr: *mut f32, len: i32) -> Vec<f32> {
     if ptr.is_null() || len <= 0 {
         if !ptr.is_null() {

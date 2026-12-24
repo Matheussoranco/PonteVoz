@@ -41,11 +41,16 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         supertonic_steps: i32,
     },
-    #[command(about = "Generate a repeatable 16 kHz mono Brazilian Portuguese conversation WAV fixture")]
+    #[command(
+        about = "Generate a repeatable 16 kHz mono Brazilian Portuguese conversation WAV fixture"
+    )]
     GenFixture {
         #[arg(long, default_value = "fixtures/generated/quiet_pt_br.wav")]
         output: PathBuf,
-        #[arg(long, help = "Add synthetic café ambient noise (dB SNR, e.g. 12.0) to simulate a busy café")]
+        #[arg(
+            long,
+            help = "Add synthetic café ambient noise (dB SNR, e.g. 12.0) to simulate a busy café"
+        )]
         cafe_noise_snr_db: Option<f32>,
     },
     #[command(about = "Deterministic WAV-seam benchmark through the full live streaming pipeline")]
@@ -54,15 +59,27 @@ enum Command {
         input: PathBuf,
         #[arg(long)]
         metrics_out: Option<PathBuf>,
-        #[arg(long, default_value_t = true, help = "Feed audio at real-time 1x pacing to measure live latency & staleness accurately")]
+        #[arg(
+            long,
+            default_value_t = true,
+            help = "Feed audio at real-time 1x pacing to measure live latency & staleness accurately"
+        )]
         realtime: bool,
-        #[arg(long, default_value_t = false, help = "Enable GTCRN online speech denoiser (busy café mode)")]
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Enable GTCRN online speech denoiser (busy café mode)"
+        )]
         denoiser: bool,
         #[arg(long, default_value_t = 2500)]
         stale_cutoff_ms: i64,
         #[arg(long, default_value_t = 3)]
         supertonic_steps: i32,
-        #[arg(long, default_value_t = 0, help = "Artificial extra playback delay (ms) to test stale-drop behavior deterministically")]
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Artificial extra playback delay (ms) to test stale-drop behavior deterministically"
+        )]
         inject_playback_delay_ms: u64,
     },
 }
@@ -75,10 +92,10 @@ struct JsonlMetricsSink {
 impl JsonlMetricsSink {
     fn new(path: Option<&PathBuf>) -> Result<Self> {
         let file = if let Some(p) = path {
-            if let Some(parent) = p.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = p.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
             }
             let f = OpenOptions::new()
                 .create(true)
@@ -103,12 +120,11 @@ impl JsonlMetricsSink {
 
 impl MetricsSink for JsonlMetricsSink {
     fn record(&self, event: MetricsEvent) {
-        if let Some(f_mtx) = &self.file {
-            if let Ok(line) = serde_json::to_string(&event) {
-                if let Ok(mut f) = f_mtx.lock() {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
+        if let Some(f_mtx) = &self.file
+            && let Ok(line) = serde_json::to_string(&event)
+            && let Ok(mut f) = f_mtx.lock()
+        {
+            let _ = writeln!(f, "{line}");
         }
         self.events.lock().unwrap().push(event);
     }
@@ -290,10 +306,10 @@ fn generate_pt_fixture(
         }
     }
 
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let spec = hound::WavSpec {
         channels: 1,
@@ -450,8 +466,10 @@ fn main() -> Result<()> {
             let metrics = Arc::new(JsonlMetricsSink::new(metrics_out.as_ref())?);
             let ui = Arc::new(ConsoleUiSink);
 
-            let mut scfg = SessionConfig::default();
-            scfg.stale_cutoff_ms = stale_cutoff_ms;
+            let scfg = SessionConfig {
+                stale_cutoff_ms,
+                ..Default::default()
+            };
 
             let session = LiveSession::new(
                 scfg,
@@ -472,10 +490,9 @@ fn main() -> Result<()> {
             let start_instant = Instant::now();
             for (idx, chunk) in padded.chunks(chunk_samples).enumerate() {
                 let target_elapsed = Duration::from_millis(((idx + 1) as u64) * 80);
-                if realtime {
-                    if let Some(wait) = target_elapsed.checked_sub(start_instant.elapsed()) {
-                        std::thread::sleep(wait);
-                    }
+                if realtime && let Some(wait) = target_elapsed.checked_sub(start_instant.elapsed())
+                {
+                    std::thread::sleep(wait);
                 }
                 let frame_end = clock.now_ms();
                 session.push_audio_frame(chunk, frame_end)?;
