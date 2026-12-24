@@ -1,6 +1,6 @@
 # Licença e créditos
 
-O software original deste repositório é distribuído sob a licença [Apache-2.0](SOFTWARE-LICENSE).
+O software original deste repositório é distribuído sob a licença [AGPL-3.0-only](SOFTWARE-LICENSE).
 
 Copyright do trabalho original: © 2025–2026 Matheus Pullig Soranço de Carvalho (Matheus Soranço).
 
